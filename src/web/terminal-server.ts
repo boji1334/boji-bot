@@ -1,0 +1,12 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import {attachRemoteTerminal} from './remote-terminal.js';
+const dataDir=process.env.AMB_DATA_DIR||'/data',token=fs.readFileSync(path.join(dataDir,'ui-token'),'utf8').trim();
+const allowedOrigin=process.env.AMB_TERMINAL_ORIGIN;
+if(!allowedOrigin||new URL(allowedOrigin).origin!==allowedOrigin)throw Error('An exact app origin is required');
+const server=http.createServer((_q,r)=>r.writeHead(404).end());
+const terminal=attachRemoteTerminal(server,{dataDir,token,allowedOrigin});
+server.listen(Number(process.env.AMB_TERMINAL_PORT||3601),'127.0.0.1',()=>console.log('Remote terminal service ready'));
+const close=()=>{terminal.close();server.close(()=>process.exit(0));};
+process.once('SIGTERM',close);process.once('SIGINT',close);

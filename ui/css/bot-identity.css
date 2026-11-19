@@ -1,0 +1,20 @@
+/* Head-only, code-native portraits. No sprite fetch, canvas or WebGL in chat. */
+@layer app{
+ .boji-bot{display:inline-flex;align-items:center;justify-content:center;flex:none;vertical-align:middle;line-height:0;--bb-look-x:0px;--bb-look-y:0px;--bb-tilt:0deg}
+ .bb-portrait{display:block;width:100%;height:100%;flex:none;transform:translate(var(--bb-look-x),var(--bb-look-y)) rotate(var(--bb-tilt));transform-origin:50% 65%;transition:transform 550ms cubic-bezier(.2,1.55,.4,1)}
+ .bb-portrait svg{display:block;width:100%;height:100%;overflow:visible}
+ :root[data-theme="light"] .bb-silhouette{stroke:#00000024;stroke-width:1}
+ .bb-gaze{transform:translate(calc(var(--bb-look-x)*1.25),calc(var(--bb-look-y)*1.25));transition:transform 280ms ease-out}
+ .bb-eyes{transform-box:fill-box;transform-origin:center}
+ .boji-bot[data-animate="on"] .bb-eyes{animation:bb-blink 4.8s infinite}
+ .boji-bot[data-animate="on"]:is([data-state="working"],[data-state="replying"],[data-state="thinking"]) .bb-silhouette{transform-box:fill-box;transform-origin:center;animation:bb-attentive 2.8s ease-in-out infinite}
+ .boji-bot:is([data-state="sleep"],[data-state="offline"]) .bb-eyes{transform:scaleY(.14);animation:none}
+ .boji-bot[data-animate="on"]:is([data-shot="hello"],[data-shot="done"]) .bb-portrait{animation:bb-greet 700ms cubic-bezier(.2,.8,.3,1) both}
+ .boji-bot:hover .bb-portrait{transform:translate(var(--bb-look-x),calc(var(--bb-look-y) - 2px)) rotate(var(--bb-tilt)) scale(1.06)}
+ .boji-bot[data-animate="off"] :is(.bb-portrait,.bb-eyes,.bb-silhouette),:root:is([data-motion="off"],[data-motion="reduce"]) .boji-bot *{animation:none!important;transition:none!important}
+ .boji-bot[data-animate="off"] :is(.bb-portrait,.bb-gaze),:root:is([data-motion="off"],[data-motion="reduce"]) .boji-bot :is(.bb-portrait,.bb-gaze){transform:none!important}
+ @keyframes bb-blink{0%,64%,70%,100%{transform:scaleY(1)}66%,68%{transform:scaleY(.1)}}
+ @keyframes bb-attentive{0%,100%{transform:scale(1,1)}50%{transform:scale(1.018,.98)}}
+ @keyframes bb-greet{0%{transform:translateY(0) rotate(0)}30%{transform:translateY(-4px) rotate(-10deg)}62%{transform:translateY(1px) rotate(7deg)}82%{transform:translateY(-1px) rotate(-3deg)}100%{transform:translateY(0) rotate(0)}}
+ @media(prefers-reduced-motion:reduce){.boji-bot *{animation:none!important;transition:none!important}.boji-bot :is(.bb-portrait,.bb-gaze){transform:none!important}}
+}

@@ -1,0 +1,35 @@
+{
+  "design": "boji-pixel-robots-1",
+  "source": "grokbot-visual-office@8ec800f639c1af4a6502d803a1dbb59d8c0066b6",
+  "frameSize": 32,
+  "frames": 24,
+  "rows": [
+    "idle",
+    "working",
+    "thinking",
+    "waiting",
+    "done",
+    "sleep"
+  ],
+  "bytes": {
+    "boji": 57694,
+    "blue": 58696,
+    "yellow": 57926,
+    "green": 57694,
+    "red": 57326,
+    "purple": 57132,
+    "orange": 57762,
+    "law": 56276,
+    "health": 56824,
+    "finance": 54524,
+    "code": 57272,
+    "design": 56768,
+    "writing": 54886,
+    "education": 55850,
+    "science": 56218,
+    "data": 56408,
+    "marketing": 56080,
+    "cooking": 55354,
+    "translate": 55760
+  }
+}

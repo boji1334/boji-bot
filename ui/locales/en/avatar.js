@@ -1,0 +1,26 @@
+// avatar · en: bot avatar characters (components/avatar.js). Names match the website (site/src/i18n/en.ts).
+export default {
+  label: "Avatar",
+  chars: {
+    boji: { name: "Boji", about: "A simple head and two eyes, with blinking and gentle pointer tracking. Full body in the office." },
+    blue: { name: "Ping", about: "A simple head and two eyes, with blinking and gentle pointer tracking. Full body in the office." },
+    yellow: { name: "Twinkle", about: "A simple head and two eyes, with blinking and gentle pointer tracking. Full body in the office." },
+    green: { name: "Sprout", about: "A simple head and two eyes, with blinking and gentle pointer tracking. Full body in the office." },
+    red: { name: "Beat", about: "A simple head and two eyes, with blinking and gentle pointer tracking. Full body in the office." },
+    purple: { name: "Crystal", about: "A simple head and two eyes, with blinking and gentle pointer tracking. Full body in the office." },
+    orange: { name: "Pilot", about: "A simple head and two eyes, with blinking and gentle pointer tracking. Full body in the office." },
+    law: { name: "Scales", field: "Law", about: "A simple head and two eyes, with blinking and gentle pointer tracking. Full body in the office." },
+    health: { name: "Care", field: "Health", about: "A simple head and two eyes, with blinking and gentle pointer tracking. Full body in the office." },
+    finance: { name: "Penny", field: "Finance", about: "A simple head and two eyes, with blinking and gentle pointer tracking. Full body in the office." },
+    code: { name: "Byte", field: "Coding", about: "A simple head and two eyes, with blinking and gentle pointer tracking. Full body in the office." },
+    design: { name: "Palette", field: "Design", about: "A simple head and two eyes, with blinking and gentle pointer tracking. Full body in the office." },
+    writing: { name: "Quill", field: "Writing", about: "A simple head and two eyes, with blinking and gentle pointer tracking. Full body in the office." },
+    education: { name: "Tassel", field: "Education", about: "A simple head and two eyes, with blinking and gentle pointer tracking. Full body in the office." },
+    science: { name: "Bubbles", field: "Science", about: "A simple head and two eyes, with blinking and gentle pointer tracking. Full body in the office." },
+    data: { name: "Bars", field: "Data", about: "A simple head and two eyes, with blinking and gentle pointer tracking. Full body in the office." },
+    marketing: { name: "Buzz", field: "Marketing", about: "A simple head and two eyes, with blinking and gentle pointer tracking. Full body in the office." },
+    cooking: { name: "Chef", field: "Cooking", about: "A simple head and two eyes, with blinking and gentle pointer tracking. Full body in the office." },
+    translate: { name: "Globe", field: "Translation", about: "A simple head and two eyes, with blinking and gentle pointer tracking. Full body in the office." },
+  },
+  groups: { custom: "Custom avatars", expert: "Field experts" },
+};

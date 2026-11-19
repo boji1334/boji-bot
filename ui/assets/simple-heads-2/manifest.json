@@ -1,0 +1,27 @@
+{
+  "design": "boji-simple-heads-2",
+  "renderer": "inline-svg",
+  "portraitRequests": 0,
+  "profiles": [
+    {
+      "identity": "boji",
+      "profile": "round"
+    },
+    {
+      "identity": "blue",
+      "profile": "squircle"
+    },
+    {
+      "identity": "yellow",
+      "profile": "bean"
+    },
+    {
+      "identity": "green",
+      "profile": "pebble"
+    },
+    {
+      "identity": "purple",
+      "profile": "spark"
+    }
+  ]
+}

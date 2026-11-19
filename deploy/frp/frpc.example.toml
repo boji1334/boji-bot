@@ -1,0 +1,16 @@
+serverAddr = "tunnel.example.com"
+serverPort = 7000
+loginFailExit = false
+
+auth.method = "token"
+auth.token = "REPLACE_WITH_RANDOM_FRP_TOKEN"
+transport.tls.enable = true
+transport.tls.serverName = "tunnel.example.com"
+transport.tls.trustedCaFile = "/absolute/path/to/frps.crt"
+
+[[proxies]]
+name = "boji-bot-web"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 3609
+remotePort = 13600

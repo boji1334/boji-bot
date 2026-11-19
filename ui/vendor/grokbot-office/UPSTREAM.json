@@ -1,0 +1,23 @@
+{
+  "repository": "https://github.com/Charonyuu/grokbot-office",
+  "commit": "24da4646ec9f7528ec5078c2f5c9b894c8b873dc",
+  "license": "MIT",
+  "files": {
+    "world.js": "cfea9fc25e0d47af358486d86fb85b8f90293d1c2256cb5fbb2132571e1b18eb",
+    "quality.js": "932b4325205e5e7629bd9047b905ec57758792c700764c522b37efa2aa134536",
+    "LICENSE": "b71537826f0b4418dc8c8cf31cbbe663b6a9b6f93b25ea01e0550d433ccff25c"
+  },
+  "adaptations": [
+    "Scoped material ownership and disposal",
+    "Theme-aware studio sign and materials",
+    "Bounded device quality; no automatic quality increase",
+    "Original modern Chinese interior, adaptive workstations and ergonomic chairs",
+    "Functional reserved reading, tea, daybed and billiards stations; deterministic collision-aware navigation",
+    "Shared procedural material textures and baked static geometry",
+    "Refined eight-desk studio, physically scaled grain, linen, grounded lighting and contact shading",
+    "User-supplied calligraphy photograph restored and framed on the left wall; bounded texture storage",
+    "Central casual billiards table with solo/paired turns, bounded circle physics and articulated cue poses",
+    "Instanced ergonomic chairs with approach/departure motion, locally baked bamboo crowns and a shared laptop screen map",
+    "Cached furniture navigation with collision-tested route smoothing; original two-bone hand contacts and keyboard camera controls"
+  ]
+}

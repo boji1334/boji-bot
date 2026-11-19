@@ -1,0 +1,119 @@
+/* Original pixel scene palette: intentionally separate from application chrome. */
+:root, [data-theme="light"] {
+  --office-wall: #dee8df;
+  --office-wall-trim: #9aafa0;
+  --office-floor: #eadcc2;
+  --office-floor-line: #ddcba9;
+  --office-floor-joint: #e4d2b2;
+  --office-ink: #37463c;
+  --office-window: #b2d9d8;
+  --office-cloud: #e7f4e7;
+  --office-skyline: #89b8b1;
+  --office-sign: #f6f0df;
+  --office-sign-shadow: #b3c5b5;
+  --office-sign-text: #425b4d;
+  --office-signal: #467d5e;
+  --office-shadow: #cbbb9d;
+  --office-rug: #d9cfb8;
+  --office-rug-edge: #c7bba3;
+  --office-desk-top: #bd9564;
+  --office-desk-light: #d7b17d;
+  --office-desk-edge: #8b694b;
+  --office-chair: #5a6d68;
+  --office-chair-light: #75877d;
+  --office-monitor: #263f36;
+  --office-code: #9ed3ae;
+  --office-screen-idle: #709686;
+  --office-keyboard: #d6cfb5;
+  --office-leaf: #77a477;
+  --office-leaf-dark: #4c7758;
+  --office-pot: #ab6c4f;
+  --office-pot-light: #ce956a;
+  --office-paper: #f7edd7;
+  --office-pencil: #b68b53;
+  --office-couch: #8fa28a;
+  --office-couch-dark: #657b69;
+  --office-couch-light: #a5b39a;
+  --office-skin: #e7b88e;
+  --office-blush: #d9967d;
+  --office-hair: #5a4237;
+  --office-shirt-0: #6a919c;
+  --office-shirt-1: #b58b53;
+  --office-shirt-2: #9f7480;
+  --office-shirt-3: #7e9765;
+  --office-request: #e9bd6a;
+  --office-rest: #746c59;
+  --office-room-text: #4e493b;
+  --office-room-muted: #6b624d;
+  --office-working: #376346;
+  --office-waiting: #77501e;
+  --office-offline: #8a4e42;
+}
+:root[data-theme="dark"], [data-theme="dark"] {
+  --office-wall: #283a33;
+  --office-wall-trim: #41594b;
+  --office-floor: #494435;
+  --office-floor-line: #514b3a;
+  --office-floor-joint: #453f32;
+  --office-ink: #202e28;
+  --office-window: #608785;
+  --office-cloud: #92aaa0;
+  --office-skyline: #476c66;
+  --office-sign: #d1cfb5;
+  --office-sign-shadow: #1e2c24;
+  --office-sign-text: #354e40;
+  --office-signal: #507b57;
+  --office-shadow: #37352b;
+  --office-rug: #484b3d;
+  --office-rug-edge: #3c4034;
+  --office-desk-top: #a17e50;
+  --office-desk-light: #ba9664;
+  --office-desk-edge: #705238;
+  --office-chair: #344c43;
+  --office-chair-light: #4d675b;
+  --office-monitor: #192f27;
+  --office-code: #a7d0a4;
+  --office-screen-idle: #698d78;
+  --office-keyboard: #d0c3a0;
+  --office-leaf: #779363;
+  --office-leaf-dark: #4c6e4a;
+  --office-pot: #a57252;
+  --office-pot-light: #bb9064;
+  --office-paper: #d9d0b2;
+  --office-pencil: #99764e;
+  --office-couch: #607760;
+  --office-couch-dark: #3e5745;
+  --office-couch-light: #7d9075;
+  --office-skin: #dbad81;
+  --office-blush: #bd8265;
+  --office-hair: #45352e;
+  --office-shirt-0: #7196a2;
+  --office-shirt-1: #bd985f;
+  --office-shirt-2: #b1838a;
+  --office-shirt-3: #8f9e6b;
+  --office-request: #edc077;
+  --office-rest: #c8c3a7;
+  --office-room-text: #f0e6cf;
+  --office-room-muted: #d3c5aa;
+  --office-working: #bdd6b3;
+  --office-waiting: #f6d296;
+  --office-offline: #efbaa2;
+}
+:root {
+  --office-sign-font: 20px;
+  --office-sign-sub-font: 8px;
+  --office-sprite-font: 16px;
+  --office-dur-type: 550ms;
+  --office-dur-rest: 3.6s;
+  --office-dur-wave: 1.6s;
+}
+
+/* Courtyard page chrome. Scene drawing has its own cached pixel palette. */
+:root, [data-theme="light"] {
+  --courtyard-paper: #f3efe4; --courtyard-seal: #9e4f3d; --courtyard-seal-ink: #fff5e6;
+  --courtyard-fg: #303d32; --courtyard-muted: #62715f; --courtyard-well: #e8e6d8; --courtyard-hover: #dfdfce; --courtyard-line: #bdc2b0;
+}
+:root[data-theme="dark"], [data-theme="dark"] {
+  --courtyard-paper: #1b241e; --courtyard-seal: #b86c55;
+  --courtyard-fg: #eee9dc; --courtyard-muted: #b0b7a7; --courtyard-well: #28362c; --courtyard-hover: #35463a; --courtyard-line: #4a5848;
+}

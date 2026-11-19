@@ -1,0 +1,47 @@
+// onboarding · zh-CN：引导页（screens/onboarding.js：登录、选默认模型）
+export default {
+  slogan: "任意模型，一个助手",
+  gatewayFailed: "内置模型网关没有启动：{error}。修复后重启应用再连接。",
+  unknownReason: "未知原因",
+  line: {
+    "label": "API 域名",
+    "sub": "自行选择域名，也可先测速；不会自动切换。",
+    "global": "modelflare.dev",
+    "cn": "origin.modelflare.dev",
+    "cf": "cf.modelflare.dev",
+    "test": "域名测速",
+    "testing": "测速中…",
+    "testNote": "从运行 boji1334yd-bot 的设备测量：显示三次探测的响应时间中位数和成功次数。不携带 API Key、不调用模型，不代表生成速度。",
+    "result": "{ms} ms · 成功 {count}/{total}",
+    "timeout": "超时",
+    "unreachable": "无法连接"
+  },
+  login: {
+    label: "登录 / 注册 Modelflare",
+    waiting: "在浏览器里完成登录后，会自动回到这里",
+    reopen: "重新打开登录页 ↗",
+    copyLink: "复制链接",
+    manualHint: "在浏览器里登录后，页面会跳到一个打不开的地址，这是正常的。把地址栏里的完整链接复制到下面。",
+    manualLabel: "登录后的链接",
+    manualSubmit: "完成登录",
+    manualSending: "正在登录…",
+  },
+  model: {
+    /** n 是带样式的数字，count 用来选单复数 */
+    found: "已连接，找到 {n} 个模型",
+    hint: "选一个默认模型，之后随时可在对话里切换。",
+    filter: "筛选模型",
+    default: "默认模型",
+    noMatch: "没有匹配的模型",
+    mediaHint: "生成图片和视频时默认用的模型。",
+    image: "图片",
+    imageLabel: "默认图片模型",
+    video: "视频",
+    videoLabel: "默认视频模型",
+    console: "去控制台 ↗",
+    empty: "你的账户暂无可用模型。可以在控制台开放模型后再回来刷新。",
+    saving: "正在保存…",
+    start: "开始对话",
+    startAnyway: "仍然开始",
+  },
+};

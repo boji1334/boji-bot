@@ -1,0 +1,12 @@
+{
+  "upstream": "https://raw.githubusercontent.com/moby/moby/v26.1.4/profiles/seccomp/default.json",
+  "added_syscalls": [
+    "unshare",
+    "mount",
+    "umount2",
+    "pivot_root",
+    "setns",
+    "clone"
+  ],
+  "purpose": "Allow unprivileged bubblewrap workspaces inside this container; other Docker syscall restrictions remain."
+}

@@ -1,0 +1,23 @@
+{
+  "repository": "https://github.com/milind-soni/OpenMausBot",
+  "commit": "f9c25dd2400c62e7e322c894cef32b5203096cbf",
+  "license": "Apache-2.0",
+  "portedFiles": [
+    "src/components/CursorAvatar.tsx",
+    "src/components/cursor-face-data.ts",
+    "src/components/mascot-motion.ts",
+    "src/components/mascot-clock.ts",
+    "shared/mascot-bodies.ts",
+    "shared/bot-body.ts"
+  ],
+  "adaptations": [
+    "React runtime compiled to existing Preact compatibility runtime",
+    "State accessibility names supplied by Boji adapter; geometry and animation unchanged",
+    "Body schema uses a local enum check; generated SVG body and clip data are unchanged."
+  ],
+  "icons": "lucide-static@0.539.0",
+  "fonts": [
+    "@fontsource-variable/geist@5.3.0",
+    "@fontsource-variable/geist-mono@5.3.0"
+  ]
+}

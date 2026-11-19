@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>boji1334yd-bot</title>
+  <script>
+    // Start fresh conversation sync while the module bundle is downloading.
+    // Kept ES5-compatible for embedded browsers; bounded fallback for old servers.
+    (function () {
+      if (!window.fetch) return;
+      var bot = "", match = /^#\/chat\/([^/?]+)/.exec(location.hash);
+      try { bot = match ? decodeURIComponent(match[1]) : !location.hash ? localStorage.getItem("amb-bot") || "default" : ""; } catch (_) {}
+      if (!/^[a-zA-Z0-9_-]{1,100}$/.test(bot)) bot = "";
+      var controller = window.AbortController ? new AbortController() : null, timer;
+      var timeout = new Promise(function (resolve) { timer = setTimeout(function () { if (controller) controller.abort(); resolve(null); }, 10000); });
+      var read = fetch("/amb/api/bootstrap" + (bot ? "?bot=" + encodeURIComponent(bot) : ""), { credentials: "same-origin", cache: "no-store", priority: "high", headers: { "x-amb-lang": document.documentElement.lang }, signal: controller ? controller.signal : undefined })
+        .then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; });
+      window.__ambBootstrap = Promise.race([read, timeout]).then(function (value) { clearTimeout(timer); if (value && value.version === 1) { window.__ambBootstrapData = value; window.__ambBootstrapAt = Date.now(); } return value; });
+    })();
+  </script>
+<link rel="icon" href="/amb/static/assets/simple-heads-2/boji-icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/amb/static/assets/simple-heads-2/boji-icon.png" />
+  <script>
+    // 首帧前解析主题（data-theme 总是 light/dark，CSS 只定义一份深色变量）、界面语言、外观偏好与平台。
+    // 外观偏好的解析规则和 lib/prefs.js 的 apply() 一致，语言的和 lib/i18n.js 一致，改一处要两处一起改。
+    (function () {
+      var root = document.documentElement;
+      var mq = function (q) { return window.matchMedia(q).matches; };
+      var m = "system";
+      try { m = localStorage.getItem("amb-theme") || "system"; } catch (_) {}
+      var dark = m === "dark" || (m !== "light" && mq("(prefers-color-scheme: dark)"));
+      root.setAttribute("data-theme", dark ? "dark" : "light");
+      root.setAttribute("data-skin", dark ? "midnight" : "daylight");
+      // 首帧只应用本机缓存（此时还没有界面内容）；系统语言由 i18n.js 读取就绪清单后统一解析。
+      var norm = function (s) { var base = String(s || "").trim().toLowerCase().split(/[-_.@]/)[0]; return base === "zh" ? "zh-CN" : ["en", "ja", "ko", "ru"].indexOf(base) >= 0 ? base : ""; };
+      var lang = "";
+      try { lang = norm(localStorage.getItem("amb-lang")); } catch (_) {}
+      // The module resolves system languages from the shared readiness manifest before rendering any UI.
+      root.setAttribute("lang", lang || "en");
+      var p = {};
+      try { p = JSON.parse(localStorage.getItem("amb-prefs") || "{}") || {}; } catch (_) {}
+      var stack = function (s) {
+        return String(s || "").replace(/["'\\;{}<>]/g, "").split(",").map(function (x) { return x.trim(); })
+          .filter(Boolean).map(function (x) { return '"' + x + '"'; }).join(", ");
+      };
+      var font = p.font === "custom" ? stack(p.fontName) : "";
+      var code = stack(p.codeFont);
+      root.setAttribute("data-text", /^(sm|lg|xl)$/.test(p.text) ? p.text : "md");
+      root.setAttribute("data-font", font ? "custom" : p.font === "serif" ? "serif" : "system");
+      if (font) root.style.setProperty("--font", font + ", var(--font-system)");
+      if (code) root.style.setProperty("--code", code + ", var(--code-system)");
+      root.setAttribute("data-width", /^(wide|full)$/.test(p.width) ? p.width : "normal");
+      root.setAttribute("data-code-wrap", p.codeWrap === true ? "on" : "off");
+      root.setAttribute("data-motion", p.motion === "off" ? "off" : p.motion === "on" ? "full" : mq("(prefers-reduced-motion: reduce)") ? "reduce" : "full");
+      root.setAttribute("data-glass", mq("(prefers-reduced-transparency: reduce)") ? "off" : "on");
+      var px = function (v) { return typeof v === "number" && v >= 120 && v <= 1200 ? Math.round(v) + "px" : ""; };
+      if (px(p.sideW)) root.style.setProperty("--side-w-user", px(p.sideW));
+      if (px(p.panelW)) root.style.setProperty("--panel-w-user", px(p.panelW));
+      if (px(p.previewW)) root.style.setProperty("--preview-w-user", px(p.previewW));
+      if (/Windows/.test(navigator.userAgent)) root.classList.add("win");
+      if (/Electron/.test(navigator.userAgent) && /Mac/.test(navigator.platform)) root.classList.add("mac-app");
+      if (/Electron/.test(navigator.userAgent) && /Windows/.test(navigator.userAgent)) root.classList.add("win-app");
+    })();
+  </script>
+  <!-- 设计库（token / 基础 / 组件 / 工具类，见 ui/design/README.md）+ 页面样式（@layer app） -->
+  <link rel="stylesheet" href="/amb/static/design/index.css" />
+  <link rel="stylesheet" href="/amb/static/css/shell.css" />
+  <link rel="stylesheet" href="/amb/static/css/chat.css" />
+  <link rel="stylesheet" href="/amb/static/css/workspaces.css" />
+  <link rel="stylesheet" href="/amb/static/css/office.css" />
+  <link rel="stylesheet" href="/amb/static/css/settings.css" />
+  <link rel="stylesheet" href="/amb/static/css/guide.css" />
+  <link rel="stylesheet" href="/amb/static/css/botapp.css" />
+  <link rel="stylesheet" href="/amb/static/vendor/openmaus/theme.css" />
+  <link rel="stylesheet" href="/amb/static/css/workbench.css" />
+  <link rel="stylesheet" href="/amb/static/css/bot-identity.css" />
+  <link rel="stylesheet" href="/amb/static/css/terminal.css" />
+  <script type="importmap">
+    { "imports": { "preact": "/amb/vendor/preact.mjs", "preact/hooks": "/amb/vendor/hooks.mjs", "htm": "/amb/vendor/htm.mjs", "three": "/amb/vendor/three.module.js", "three/addons/": "/amb/vendor/three/addons/" } }
+  </script>
+  <style>
+    #amb-boot { position: fixed; inset: 0; z-index: 999; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; text-align: center; font: 14px/1.6 system-ui, sans-serif; background: #fafaf8; color: #333b37; }
+    [data-theme="dark"] #amb-boot { background: #191c1a; color: #e4e7e3; }
+    #amb-boot strong { font-size: 16px; font-weight: 500; }
+    #amb-boot p { margin: 0; opacity: .7; }
+    #amb-boot button { margin-top: 4px; border: 1px solid currentColor; border-radius: 8px; padding: 7px 16px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+    .amb-boot-mark { width: 22px; height: 22px; border: 2px solid #76958640; border-top-color: #769586; border-radius: 50%; animation: amb-boot-turn 1.2s linear infinite; }
+    #amb-boot[data-error] .amb-boot-mark { animation: none; border-color: #bd8562; }
+    @keyframes amb-boot-turn { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { .amb-boot-mark { animation: none; } }
+  </style>
+</head>
+<body>
+  <!-- This first-paint state does not depend on the module graph or an API request. -->
+  <div id="amb-boot" role="status" aria-live="polite">
+    <span class="amb-boot-mark" aria-hidden="true"></span>
+    <strong id="amb-boot-title"></strong>
+    <p id="amb-boot-detail"></p>
+    <button id="amb-boot-retry" type="button" hidden></button>
+  </div>
+  <script>
+    (function () {
+      var box = document.getElementById("amb-boot");
+      var title = document.getElementById("amb-boot-title");
+      var detail = document.getElementById("amb-boot-detail");
+      var button = document.getElementById("amb-boot-retry");
+      var messages = {
+        "zh-CN": ["正在打开工作台", "正在加载页面，请稍候…", "网络较慢，可继续等待或重新加载。", "页面加载未完成，请检查网络后重试。", "重新加载"],
+        "en": ["Opening workspace", "Loading the page…", "The connection is slow. Keep waiting or reload.", "The page did not finish loading. Check your network and retry.", "Reload"],
+        "ja": ["ワークスペースを開いています", "ページを読み込み中…", "接続に時間がかかっています。待機するか再読み込みしてください。", "読み込みが完了しませんでした。ネットワークを確認して再試行してください。", "再読み込み"],
+        "ko": ["작업 공간을 여는 중", "페이지를 불러오는 중…", "연결이 느립니다. 기다리거나 새로고침해 주세요.", "페이지 로딩이 완료되지 않았습니다. 네트워크를 확인한 후 다시 시도해 주세요.", "새로고침"],
+        "ru": ["Открытие рабочего пространства", "Загрузка страницы…", "Медленное соединение. Подождите или обновите страницу.", "Загрузка не завершена. Проверьте сеть и повторите попытку.", "Обновить"]
+      };
+      var words = messages[document.documentElement.lang] || messages.en;
+      var done = false;
+      title.textContent = words[0]; detail.textContent = words[1]; button.textContent = words[4];
+      button.onclick = function () { location.reload(); };
+      var slow = setTimeout(function () { if (!done) { detail.textContent = words[2]; button.hidden = false; } }, 10000);
+      function failed() { if (!done) { clearTimeout(slow); detail.textContent = words[3]; button.hidden = false; box.setAttribute("data-error", "true"); } }
+      function onError(event) { if (event.error || event.target && event.target.tagName === "SCRIPT") failed(); }
+      window.addEventListener("error", onError, true);
+      window.__ambBoot = {
+        failed: failed,
+        ready: function () { done = true; clearTimeout(slow); window.removeEventListener("error", onError, true); box.remove(); }
+      };
+    })();
+  </script>
+  <div id="app"></div>
+  <script type="module" src="/amb/static/main.js" onerror="window.__ambBoot.failed()"></script>
+</body>
+</html>

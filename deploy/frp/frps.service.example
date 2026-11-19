@@ -1,0 +1,14 @@
+[Unit]
+Description=FRP server for the Bot web tunnel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=frp
+ExecStart=/usr/local/bin/frps -c /etc/frp/frps.local.toml
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

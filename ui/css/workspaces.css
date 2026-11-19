@@ -1,0 +1,36 @@
+/* Execution target selector. Uses the shared Sheet, controls and design tokens. */
+.workspace-bar { pointer-events: auto; width: var(--col, auto); margin-left: auto; margin-right: auto; display: flex; min-width: 0; margin-bottom: var(--space-2); align-items: center; gap: var(--space-2); }
+.workspace-chip { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; max-width: 100%; min-height: var(--ctl-md); padding: var(--space-1) var(--space-3); border: 1px solid var(--line); border-radius: var(--r-lg); color: var(--fg-2); background: var(--bg); font-size: var(--fs-sm); }
+.workspace-chip:hover { background: var(--pill-hover); }
+.workspace-chip-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-status { flex: none; margin-left: auto; color: var(--muted); font-size: var(--fs-xs); }
+.workspace-chip.offline { border-color: var(--amber); }
+.workspace-error { color: var(--muted); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.workspace-dialog { display: grid; gap: var(--space-4); min-width: 0; }
+.workspace-note { margin: 0; color: var(--muted); font-size: var(--fs-sm); line-height: var(--lh-normal); overflow-wrap: anywhere; }
+.workspace-list { display: grid; gap: var(--space-3); }
+.workspace-card { border: 1px solid var(--line); border-radius: var(--r-lg); padding: var(--space-3); min-width: 0; }
+.workspace-card.current { background: var(--pill); }
+.workspace-card-head, .workspace-card-actions, .workspace-actions, .workspace-browse-path, .workspace-code { display: flex; align-items: center; gap: var(--space-2); }
+.workspace-card-head { flex-wrap: wrap; }
+.workspace-card-actions, .workspace-actions { flex-wrap: wrap; margin-top: var(--space-2); }
+.workspace-path { color: var(--fg-2); font-size: var(--fs-sm); font-family: var(--code); overflow-wrap: anywhere; margin-top: var(--space-1); }
+.workspace-field { display: grid; gap: var(--space-2); color: var(--fg-2); font-size: var(--fs-sm); min-width: 0; }
+.workspace-field .field, .workspace-browse-path .field { width: 100%; min-width: 0; }
+.workspace-browse-path .field { flex: 1; }
+.workspace-folders { max-height: 32vh; overflow-y: auto; border: 1px solid var(--line); border-radius: var(--r-lg); }
+.workspace-folder { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); width: 100%; min-height: var(--ctl-lg); text-align: left; color: var(--fg); }
+.workspace-folder:hover { background: var(--pill-hover); }
+.workspace-folder span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.workspace-modes { display: grid; gap: var(--space-2); border: 0; padding: 0; margin: 0; min-width: 0; }
+.workspace-modes legend { padding: 0 0 var(--space-2); color: var(--fg-2); font-size: var(--fs-sm); }
+.workspace-mode { display: flex; gap: var(--space-3); align-items: flex-start; text-align: left; padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--r-lg); color: var(--fg); }
+.workspace-mode.selected { background: var(--pill); }
+.workspace-mode input { flex: none; margin-top: var(--space-1); }
+.workspace-mode span { display: grid; gap: var(--space-1); }
+.workspace-mode small { color: var(--muted); font-size: var(--fs-sm); }
+.workspace-check { display: flex; align-items: flex-start; gap: var(--space-2); font-size: var(--fs-sm); }
+.workspace-pair { display: grid; gap: var(--space-2); min-width: 0; }
+.workspace-code code { overflow-wrap: anywhere; min-width: 0; }
+.workspace-pair pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-xs); padding: var(--space-3); border-radius: var(--r-lg); background: var(--pill); }
+@media (max-width: 600px) { .workspace-bar { flex-wrap: wrap; } .workspace-card-actions .btn { flex: 1; } }

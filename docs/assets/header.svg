@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 310" role="img" aria-labelledby="title desc">
+  <title id="title">Boji Bot</title>
+  <desc id="desc">A browser reaches a self-hosted AI workspace through an HTTPS tunnel.</desc>
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#111f33"/>
+      <stop offset="1" stop-color="#103d3d"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 H 0 V 32" fill="none" stroke="#9dceeb" stroke-opacity=".105"/>
+    </pattern>
+  </defs>
+  <rect width="1200" height="310" rx="24" fill="url(#background)"/>
+  <rect width="1200" height="310" rx="24" fill="url(#grid)"/>
+  <path d="M64 79h36" fill="none" stroke="#67e5ba" stroke-width="5" stroke-linecap="round"/>
+  <text x="64" y="170" fill="#eff8fa" font-family="system-ui, sans-serif" font-weight="730" font-size="78" letter-spacing="-4">Boji Bot</text>
+  <text x="67" y="213" fill="#b0d4dc" font-family="system-ui, sans-serif" font-size="23">Your own AI web workspace</text>
+  <text x="67" y="253" fill="#67e5ba" font-family="ui-monospace, monospace" font-size="16">SELF-HOSTED  /  HTTPS ACCESS  /  MODEL ROUTING</text>
+  <g transform="translate(728 54)" fill="none" stroke-width="3">
+    <rect x="0" y="0" width="350" height="200" rx="18" fill="#172b3e" stroke="#82c8ce"/>
+    <path d="M0 38h350" stroke="#426d7a"/>
+    <g fill="#66d0bb" stroke="none">
+      <circle cx="22" cy="19" r="4"/><circle cx="38" cy="19" r="4"/><circle cx="54" cy="19" r="4"/>
+    </g>
+    <rect x="24" y="64" width="76" height="112" rx="10" fill="#223d50" stroke="#355769"/>
+    <path d="M42 87h39m-39 20h27m-27 20h39" stroke="#72a3b1" stroke-linecap="round"/>
+    <rect x="121" y="64" width="188" height="32" rx="10" fill="#224858" stroke="#355769"/>
+    <path d="M137 80h94" stroke="#9ec2cb" stroke-linecap="round"/>
+    <rect x="150" y="109" width="176" height="34" rx="10" fill="#246057" stroke="#4a9d91"/>
+    <path d="M166 126h114" stroke="#a4efd9" stroke-linecap="round"/>
+    <path d="M142 166h154" stroke="#72a3b1" stroke-linecap="round"/>
+    <path d="M350 101h45v62h25" stroke="#67e5ba" stroke-dasharray="6 8"/>
+    <rect x="415" y="140" width="32" height="45" rx="8" fill="#14363c" stroke="#67e5ba"/>
+    <circle cx="431" cy="174" r="2.5" fill="#67e5ba" stroke="none"/>
+  </g>
+</svg>

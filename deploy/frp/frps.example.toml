@@ -1,0 +1,9 @@
+bindPort = 7000
+proxyBindAddr = "127.0.0.1"
+allowPorts = [{ single = 13600 }]
+
+auth.method = "token"
+auth.token = "REPLACE_WITH_RANDOM_FRP_TOKEN"
+transport.tls.force = true
+transport.tls.certFile = "/etc/frp/tls/frps.crt"
+transport.tls.keyFile = "/etc/frp/tls/frps.key"

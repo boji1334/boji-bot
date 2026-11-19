@@ -1,0 +1,24 @@
+{
+  "repository": "https://github.com/huaspirit123/grokbot-visual-office",
+  "commit": "8ec800f639c1af4a6502d803a1dbb59d8c0066b6",
+  "license": "Apache-2.0",
+  "files": [
+    "src/iso.js",
+    "src/engine.js",
+    "themes/default.js",
+    "layouts/default.json",
+    "themes/default.js -> robot-character.js (original drawCharacter)"
+  ],
+  "changes": [
+    "ES modules; isolated namespace",
+    "bounded frame scheduling, bitmap allocation and lifecycle disposal",
+    "real Bot states without demo/meeting provider",
+    "particle bursts omitted; mobile fractional fit",
+    "dense-room overflow seating and empty rest-spot handling",
+    "modern Chinese courtyard palette, lattice windows, tea furniture and cached mountain/bamboo background",
+    "idle-only rest destinations and bounded browser position checkpoints",
+    "existing Bot avatar head textures, matching uniform colours, bounded lazy portrait cache and per-head hit areas",
+    "separate portrait-matched skin/shell, tailored clothing palettes, collars, sleeves, trousers and footwear across all character poses",
+    "original procedural robot drawing/actions exported unchanged for shared chat sprites and 3D face pixels"
+  ]
+}

@@ -1,0 +1,27 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import fs from "node:fs";import os from "node:os";import path from "node:path";
+import { CodexHarness } from "../src/agent/codex.js";
+import { ControlChannel } from "../src/agent/control.js";
+const roots:string[]=[];
+afterEach(()=>{vi.restoreAllMocks();for(const root of roots.splice(0))fs.rmSync(root,{recursive:true,force:true});});
+function fixture(){
+ const home=fs.mkdtempSync(path.join(os.tmpdir(),"boji-parallel-"));roots.push(home);const control=new ControlChannel();
+ const h=new CodexHarness({home,cwd:home,model:"fixture-model",permission:"full",control,prompt:()=>"Fixture",env:{AMB_BOT_ID:"fixture"},scripts:path.resolve("connector"),runtimeDir:path.resolve("dsh-runtime"),requestApproval:async()=>({approved:false}),remote:{command:process.execPath,args:[path.resolve("test/fixtures/codex-concurrent.mjs")],cwd:home,environment:()=>process.env,cancelNative:async()=>{}}});
+ return {h,control,home};
+}
+async function live(h:CodexHarness,alias:string){await vi.waitFor(()=>expect((h as any).runs.has(alias)).toBe(true));await vi.waitFor(()=>expect((h as any).sessions.get(alias).turn).toBeTruthy());}
+describe("native parallel sessions and autonomous input",()=>{
+ it("runs different Bots, and foreground/background sessions on one Bot, concurrently",async()=>{
+  const a=fixture(),b=fixture();await Promise.all([a.h.start(),b.h.start()]);
+  try{const chat=a.h.session("chat-a"),task=a.h.session("task-a"),other=b.h.session("chat-b");const results=[chat.run("chat"),task.run("background"),other.run("other Bot")];await Promise.all([live(a.h,chat.id),live(a.h,task.id),live(b.h,other.id)]);expect(a.h.activity()).toEqual({chatTurns:1,taskTurns:1});expect(b.h.activity().chatTurns).toBe(1);expect((await Promise.all(results)).map(r=>r.finalResponse)).toEqual(["chat","background","other Bot"]);}finally{await Promise.all([a.h.close(),b.h.close()]);}
+ });
+ it.each(["before-run","during-resume"])("steers input into an autonomous turn %s instead of rejecting it as busy",async scenario=>{
+  const {h}=fixture();await h.start();try{const s=h.session("chat");if(scenario==="before-run"){await s.run("warmup");await h.request("fixture/wake",{threadId:h.snapshot(s.id).threadId});await vi.waitFor(()=>expect(h.snapshot(s.id).autonomous).toBe(true));}else{(h as any).sessions.get(s.id).native="autonomous-chat";}
+   const requests=vi.spyOn(h,"request"),events:any[]=[];const work=s.run("new instruction",{onNotification:(n:any)=>events.push(n)});const result=await work;expect(result.finalResponse).toContain("steered:new instruction");expect(requests.mock.calls.filter(([m])=>m==="turn/steer")).toHaveLength(1);expect(requests.mock.calls.filter(([m])=>m==="turn/start")).toHaveLength(0);expect(events.some(n=>n.params?.event?.type==="turn/start")).toBe(true);expect(h.snapshot(s.id).running).toBe(false);
+  }finally{await h.close();}
+ });
+ it("keeps the same native thread mutually exclusive",async()=>{const {h}=fixture();await h.start();try{const s=h.session("chat"),first=s.run("first");await expect(s.run("overlap")).rejects.toThrow("正在执行");expect((await first).finalResponse).toBe("first");}finally{await h.close();}});
+ it("cancels just one thread, immediately continues it, and preserves the concurrent task",async()=>{const {h,control}=fixture();await h.start();try{const chat=h.session("chat"),task=h.session("task-one"),a=chat.run("stop this"),b=task.run("keep this");await Promise.all([live(h,chat.id),live(h,task.id)]);await control.send("cancel",{sessionId:chat.id},2000);await a;expect(h.snapshot(task.id).running).toBe(true);const c=chat.run("continue");expect((await b).finalResponse).toBe("keep this");expect((await c).finalResponse).toBe("continue");}finally{await h.close();}});
+ it("starts a new turn once after an explicit stale steer rejection, even when its reply is slow",async()=>{const {h}=fixture();await h.start();try{const s=h.session("chat");await s.run("warmup");await h.request("fixture/wake",{threadId:h.snapshot(s.id).threadId});await vi.waitFor(()=>expect(h.snapshot(s.id).autonomous).toBe(true));const request=h.request.bind(h);const spy=vi.spyOn(h,"request").mockImplementation(async(method,p,timeout)=>{if(method==="turn/steer"){(h as any).notification("turn/completed",{threadId:h.snapshot(s.id).threadId,turn:{status:"completed"}});await request("turn/interrupt",{threadId:h.snapshot(s.id).threadId});await new Promise(r=>setTimeout(r,350));throw Object.assign(Error("No active turn"),{rpcError:true,code:-32600});}return request(method,p,timeout);});const result=await s.run("new input");expect(result.finalResponse).toBe("new input");expect(spy.mock.calls.filter(([m])=>m==="turn/start")).toHaveLength(1);}finally{await h.close();}});
+ it("does not replay input after an ambiguous steer transport error",async()=>{const {h}=fixture();await h.start();try{const s=h.session("chat");await s.run("warmup");await h.request("fixture/wake",{threadId:h.snapshot(s.id).threadId});await vi.waitFor(()=>expect(h.snapshot(s.id).autonomous).toBe(true));const request=h.request.bind(h),spy=vi.spyOn(h,"request").mockImplementation(async(m,p,t)=>{if(m==="turn/steer")throw Error("Connection interrupted");return request(m,p,t);});await expect(s.run("do not replay")).rejects.toThrow("Connection interrupted");expect(spy.mock.calls.some(([m])=>m==="turn/start")).toBe(false);expect(h.snapshot(s.id).autonomous).toBe(true);}finally{await h.close();}});
+});

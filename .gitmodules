@@ -1,0 +1,3 @@
+[submodule "vendor/magpie"]
+	path = vendor/magpie
+	url = https://github.com/yetone/magpie.git
