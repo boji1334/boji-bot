@@ -1,23 +1,42 @@
 # Boji Bot · iPhone 客户端
 
-iOS 17.2 起可用。客户端在 `WKWebView` 中打开 `https://bot.boji1334.com/`，复用 Mac mini 上的正式 Web 界面和鉴权。用同一账号登录即访问同一套 Bot、单聊、群聊和会话记录；网页功能上线后，不必仅为这些网页改动重新发布 App。App 与 Safari 的登录存储分开，首次打开需要登录。执行、数据保存与备份仍由服务器负责。
+`0.2.0`（构建 2）支持 iOS 17.2 及以上。客户端在 `WKWebView` 中打开 `https://bot.boji1334.com/`，与网页版共用 Bot、单聊、群聊和会话记录。App 和 Safari 的登录存储分开，首次使用需要登录。执行、数据保存与备份仍由服务器负责。App 提供网络失败重试、站内附件下载到 iOS 分享面板，以及使用系统浏览器打开外部网页。
 
-原生客户端提供网络失败重试、站内附件下载到 iOS 分享面板，以及把外部网页交给系统浏览器。站内附件上传继续使用 iOS 文件/照片选择器。App 不包含服务端、凭据、离线会话库或后台执行器。不绕过 HTTPS 或服务器的登录、Origin 校验。
+## 两个独立的完成提醒
 
-## GitHub Actions 打包
+从 App 右上角铃铛打开「完成提醒」。两个开关默认关闭，可单独开启。打开后以「连接状态」里的同步结果为准。
 
-1. 在仓库的 **Actions → Build Boji Bot for iOS → Run workflow** 选择 `master` 并运行。
-2. 从该次运行的 **Artifacts** 下载 `BojiBot-iOS-unsigned`。解压后得到 `BojiBot-0.1.0-unsigned.ipa` 和 SHA-256 文件。
-3. 这是未签名的 iPhone arm64 构建产物，不能直接安装。要在 iPhone 上安装，需要用 Apple 开发签名（例如 Xcode 连接已登记设备）或按 Apple 分发要求签名并走 TestFlight。仓库刻意不保存任何签名密钥或描述文件。
+- **灵动岛完成提醒**：开启后，在兼容设备上显示短时实时活动，锁屏也可查看。轻点进入对应单聊或群聊的结果。Apple 的远程启动格式要求附带系统提醒，本通道不添通知声音。
+- **AirPods 播报完成提醒**：使用 Apple 通知，由 Siri 播报 Bot 名称，不是 App 在锁屏后台播放音频。戴上已配对的 AirPods，在 iPhone「设置 → 通知 → 播报通知」打开耳机和 Boji Bot 的播报（如有分类，选「所有通知」）。是否实际播报由系统决定，例如锁屏、通知权限、专注模式及耳机连接都会影响。
 
-本机开发：在支持所需 iOS SDK 的 macOS Xcode 中打开 `BojiBot.xcodeproj`，选 `BojiBot` 和 iPhone 模拟器即可运行；连接真机前在 **Signing & Capabilities** 中选自己的开发团队。
+后台任务或持续目标**成功结束并保存结果后**才触发；普通回复、进行中的步骤、用户停止、暂停或失败不触发。带自动协作的服务端应在最后一个验收或交付阶段的回执提交后触发一次，而不是每次 Bot 接力都触发。推送包含 Bot 名称、完成状态和结果定位信息，不包括结果正文和附件。
 
-## 验证范围
+## GitHub Actions 打包与安装
 
-Actions 检查 HTTPS 同源导航与附件文件名规则、编译并校验 arm64 IPA，再在 iPhone 模拟器中安装并打开公网登录页。CI 不使用正式账号，也不会发送消息或运行 Bot。
+1. 在仓库 **Actions → Build Boji Bot for iOS → Run workflow** 选 `master`。
+2. 下载 **BojiBot-iOS-unsigned**，其中有 `BojiBot-0.2.0-unsigned.ipa` 和 SHA-256 文件。IPA 包含 arm64 App 和灵动岛扩展，均未签名。
+3. 可先尝试用全能签对适用证书和描述文件签名后安装，安装成功只证明 App 可以启动，不代表推送或灵动岛可用。启用通知要求签名保留 App ID `com.boji1334.bojibot`、`aps-environment` 推送权限及匹配的描述文件；实时活动还要求扩展 `com.boji1334.bojibot.activity` 保留且签名正确。推送环境要与服务端一致。普通重签如果更换 App ID、去掉扩展或推送权限，只能使用通过验收的基础功能。
 
-登录后的真机验收：登录和冷启动后的状态、单聊和群聊 `@`、流式回复和返回前台后的重连、键盘、消息编辑、图片/文件上传，以及 `.xlsx` 和 PDF 的预览、下载到“文件”。这些功能共用网页实现，但实际表现仍需用 iPhone 验证；不承诺离线聊天、后台长连接或系统通知。
+本地开发：在 macOS Xcode 打开 `BojiBot.xcodeproj`，选 `BojiBot` 和 iPhone 模拟器。真机签名时给 App 和扩展配置对应开发团队与描述文件。仓库不保存签名文件或推送密钥。
+
+## 服务端启用（默认关闭）
+
+需要启用了鉴权的 Boji Bot Web 服务和支持 Apple 推送的代码。部署时由服务端读取以下环境变量；保持密钥只在服务器上，不在 App、聊天或 Git 中传递。
+
+| 变量 | 含义 |
+| --- | --- |
+| `BOJI_APNS_TEAM_ID` | Apple 开发团队 ID |
+| `BOJI_APNS_KEY_ID` | Apple 推送密钥 ID |
+| `BOJI_APNS_KEY_FILE` | 服务器上 APNs 私钥文件路径，仅服务账号可读 |
+| `BOJI_APNS_ENV` | `development` 或 `production`，与 App 描述文件的推送环境相同 |
+
+没有配置时，提醒不可用，正常聊天仍照常。手机在 WebView 内登录后注册自己的提醒设置；之后后台使用仅能更新该手机设置的独立密钥，不读取浏览器登录凭据。
+
+## 验收范围
+
+CI 校验导航规则、arm64 包和扩展，并检查 iPhone 模拟器能安装启动、加载公开 HTTPS 入口。服务端测试使用模拟推送，核对开关组合、鉴权、落库顺序、结果定位和重复通知防护。真正的锁屏灵动岛与 AirPods 播报要在签名和服务端均配置好后，用 iPhone 和 AirPods 验收。验证时先单独开启，再两项全开，并检查停止或失败不会提醒。
 
 ## 更新记录
 
-- `0.1.0`：加入 iPhone 客户端、猫头像、同源会话与附件保存，以及 GitHub Actions 手动打包和模拟器检查。Mac mini 的运行和备份保持原状。
+- `0.2.0`：换成用户提供的猫咪图标；增加可独立开关的灵动岛和 AirPods 完工提醒、设置同步与结果链接。
+- `0.1.0`：加入 iPhone 客户端、同源会话与附件保存，以及 GitHub Actions 手动打包和模拟器检查。

@@ -48,7 +48,7 @@ it.each([
   for (const push of f.sent) {
     expect(JSON.stringify(push.body)).not.toMatch(/secret result body|research.xlsx/);
     if (push.type === "alert") {
-      expect(push.body).toEqual({ aps: { alert: { title: "RGB自监督已完成" }, sound: "default" }, bojiCompletion: 1, kind: "chat", routeId: "rgb", messageId: receipt.messageId });
+      expect(push.body).toEqual({ aps: { alert: { title: "任务完成", body: "RGB自监督 已完成任务。" }, sound: "default" }, bojiCompletion: 1, kind: "chat", routeId: "rgb", messageId: receipt.messageId });
     } else {
       expect(push.body).toMatchObject({ aps: { event: "start", "attributes-type": "CompletionActivityAttributes", "input-push-token": 1,
         "content-state": { botName: "RGB自监督", kind: "chat", routeId: "rgb", messageId: receipt.messageId }, alert: { title: "RGB自监督已完成" } } });

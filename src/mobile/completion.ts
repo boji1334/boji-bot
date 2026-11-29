@@ -132,7 +132,7 @@ export class CompletionAlerts {
     if (!d || this.stopped) return;
     const jobs: Promise<unknown>[] = [];
     if (d.alert && d.alert === snapshot.alert) jobs.push(this.send({ type: "alert", token: d.alert, id: key, expiresAt: Math.floor((at + 600_000) / 1000), body: {
-      aps: { alert: { title: `${botName}已完成` }, sound: "default" }, bojiCompletion: 1, ...route,
+      aps: { alert: { title: "任务完成", body: `${botName} 已完成任务。` }, sound: "default" }, bojiCompletion: 1, ...route,
     } }).then(result => { if (staleToken(result)) db.prepare("UPDATE mobile_completion_devices SET alert = '' WHERE id = ? AND alert = ?").run(d.id, d.alert); }));
     if (d.start && d.start === snapshot.start) {
       const id = randomUUID(), ends = at + DISPLAY_MS;
