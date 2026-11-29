@@ -662,3 +662,41 @@ button.task-origin:hover { color: var(--fg); }
 .chat-turn-status > .work-line > svg { flex: none; }
 .chat-turn-status .wl { min-width: 0; overflow-wrap: anywhere; }
 .chat-turn-detail { padding-inline-start: 22px; font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+
+
+/* Chat feedback is presentation only: never hold a streamed message or change
+   its position. Use the existing motion preference and fixed-size indicators. */
+:root[data-motion="full"] {
+  --chat-loading-motion: chat-loading-breathe var(--dur-pulse) var(--ease-in-out) infinite;
+  --chat-arrival-motion: chat-content-arrive var(--dur-base) var(--ease-out);
+}
+.chat-skel > .skel {
+  background: var(--pill-hover);
+  animation: var(--chat-loading-motion, none);
+}
+.chat-skel > .skel + .skel { animation-delay: var(--stagger); }
+
+/* The execution-sweep class is assigned only to active status labels, not
+   pauses, reconnects, or finished turns. Keep the meaning in the label. */
+:where(.chat-turn-status, .msg-row.assistant.live, .msg-row.assistant.live > .activity)
+  > .work-line.live:has(> .wl.execution-sweep)::after {
+  content: "";
+  flex: 0 0 13px;
+  block-size: 3px;
+  color: var(--muted);
+  --chat-status-dot: radial-gradient(circle closest-side, currentColor 85%, transparent);
+  background: var(--chat-status-dot) left / 3px 3px no-repeat,
+    var(--chat-status-dot) center / 3px 3px no-repeat,
+    var(--chat-status-dot) right / 3px 3px no-repeat;
+  animation: var(--chat-loading-motion, none);
+}
+
+/* Fade in only the most recent live rows (including command output). With a
+   stable DOM row, further text chunks do not restart the animation. */
+:where(.live-reply-timeline) > .process-record-list
+  > :is(section, .process-note, .reply-answer, .process-operation):nth-last-child(-n+3),
+.msg-row.assistant.live > .msg {
+  animation: var(--chat-arrival-motion, none);
+}
+@keyframes chat-loading-breathe { 0%, 100% { opacity: .5; } 50% { opacity: 1; } }
+@keyframes chat-content-arrive { from { opacity: .72; } }
