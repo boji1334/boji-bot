@@ -20,6 +20,7 @@
   <a href="#快速开始">快速开始</a> ·
   <a href="docs/DEPLOY.md">FRP 和开机自启</a> ·
   <a href="docs/MODELS.md">模型服务</a> ·
+  <a href="ios/README.md">iPhone 客户端</a> ·
   <a href="docs/VALIDATION.md">验证记录</a>
 </p>
 

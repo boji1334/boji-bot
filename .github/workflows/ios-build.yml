@@ -1,0 +1,42 @@
+name: Build Boji Bot for iOS
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: boji-bot-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ios:
+    name: Build unsigned IPA and test iPhone simulator
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - name: Check out Boji Bot
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test navigation policy and build device IPA
+        run: bash ios/Scripts/build-unsigned-ipa.sh
+      - name: Upload unsigned device IPA
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: BojiBot-iOS-unsigned
+          path: dist/ios/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Launch in an iPhone simulator and check HTTPS entry page
+        run: bash ios/Scripts/smoke-simulator.sh
+      - name: Upload simulator screenshot
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: BojiBot-iPhone-simulator-smoke
+          path: dist/ios-smoke/
+          if-no-files-found: ignore
+          retention-days: 7
