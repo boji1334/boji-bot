@@ -67,7 +67,10 @@ export class CompletionAlerts {
     if (!payload || typeof payload !== "object") throw new CompletionHttpError(400, "Invalid iPhone settings");
     const b = payload as Record<string, unknown>;
     if (typeof b.island !== "boolean" || typeof b.announce !== "boolean" || typeof b.modern !== "boolean") throw new CompletionHttpError(400, "Invalid iPhone settings");
-    const start = b.island ? token(b.startToken) : "", alert = b.announce ? token(b.alertToken) : "";
+    // A background ActivityKit wake knows its activity token, but may not yet know the other channel's token.
+    // Missing means retain; explicit null (permission revoked) or a disabled switch means clear.
+    const requestedStart = !b.island ? "" : Object.hasOwn(b, "startToken") ? token(b.startToken) : undefined;
+    const requestedAlert = !b.announce ? "" : Object.hasOwn(b, "alertToken") ? token(b.alertToken) : undefined;
     const live = b.live ?? [];
     if (!Array.isArray(live) || live.length > 16) throw new CompletionHttpError(400, "Invalid Live Activity list");
     const updates = live.map(v => {
@@ -77,7 +80,8 @@ export class CompletionAlerts {
     if (!this.enabled) return { configured: false, islandReady: false, announceReady: false };
     const db = this.store.db, id = hash(secret), now = this.now();
     this.prune(now);
-    const row = db.prepare("SELECT id FROM mobile_completion_devices WHERE id = ?").get(id);
+    const row = db.prepare("SELECT * FROM mobile_completion_devices WHERE id = ?").get(id) as Device | undefined;
+    const start = requestedStart ?? row?.start ?? "", alert = requestedAlert ?? row?.alert ?? "";
     if (!row && !enroll) throw new CompletionHttpError(401, "iPhone enrollment expired");
     if (!row && Number(db.prepare("SELECT COUNT(*) n FROM mobile_completion_devices").get()?.n) >= MAX_DEVICES) throw new CompletionHttpError(409, "iPhone registration limit reached");
     // Reinstalling with the same current APNs token migrates that channel to the current installation.

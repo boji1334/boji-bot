@@ -55,6 +55,7 @@ final class CompletionSettings: ObservableObject {
     private weak var web: BotWebViewController?
     private var pendingRoute: CompletionRoute?
     private var enrolled = UserDefaults.standard.bool(forKey: "completion.enrolled")
+    private var noticePermissionChecked = false
     private var alertToken: String?
     private var startToken: String?
     private var liveTokens: [String: String] = [:]
@@ -125,6 +126,7 @@ final class CompletionSettings: ObservableObject {
 
     private func refreshPermission() async {
         let authorization = await UNUserNotificationCenter.current().notificationSettings()
+        noticePermissionChecked = true
         // Provisional/quiet notifications do not meet the user's spoken-alert requirement.
         systemNoticeAllowed = authorization.authorizationStatus == .authorized && authorization.alertSetting == .enabled
         noticePermissionDenied = authorization.authorizationStatus == .denied || (authorization.authorizationStatus == .authorized && authorization.alertSetting != .enabled)
@@ -154,6 +156,12 @@ final class CompletionSettings: ObservableObject {
                 await refreshPermission()
                 if announce && systemNoticeAllowed { UIApplication.shared.registerForRemoteNotifications() }
                 queueSync()
+            }
+        } else {
+            Task {
+                let center = UNUserNotificationCenter.current()
+                let notices = await center.deliveredNotifications().filter { CompletionRoute(notice: $0.request.content.userInfo) != nil }
+                center.removeDeliveredNotifications(withIdentifiers: notices.map { $0.request.identifier })
             }
         }
         queueSync()
@@ -238,8 +246,11 @@ final class CompletionSettings: ObservableObject {
         var body: [String: Any] = ["island": island, "announce": announce,
             "modern": ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 18,
             "live": liveTokens.sorted(by: { $0.key < $1.key }).prefix(16).map { ["id": $0.key, "token": $0.value] }]
-        body["startToken"] = island && islandAllowed ? startToken : nil
-        body["alertToken"] = announce && systemNoticeAllowed ? alertToken : nil
+        if island { body["startToken"] = islandAllowed ? (startToken as Any?) : NSNull() }
+        if announce {
+            if noticePermissionChecked && !systemNoticeAllowed { body["alertToken"] = NSNull() }
+            else if let alertToken { body["alertToken"] = alertToken }
+        }
         do {
             var code = 401
             var state: CompletionServerState?

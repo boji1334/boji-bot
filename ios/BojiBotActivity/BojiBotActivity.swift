@@ -11,7 +11,7 @@ struct BojiBotActivity: Widget {
                     .font(.title2)
                     .foregroundStyle(.green)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("\(context.state.botName)已完成")
+                    Text(context.isStale ? "提醒已过期" : "\(context.state.botName)已完成")
                         .lineLimit(1)
                         .font(.headline)
                     Text("轻点查看 Bot 结果")
@@ -30,7 +30,7 @@ struct BojiBotActivity: Widget {
                         .foregroundStyle(.green)
                 }
                 DynamicIslandExpandedRegion(.center) {
-                    Text("\(context.state.botName)已完成")
+                    Text(context.isStale ? "提醒已过期" : "\(context.state.botName)已完成")
                         .font(.headline)
                         .lineLimit(1)
                 }
@@ -43,7 +43,7 @@ struct BojiBotActivity: Widget {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
                     .accessibilityLabel("已完成")
             } compactTrailing: {
-                Text(context.state.botName)
+                Text(context.isStale ? "已过期" : context.state.botName)
                     .font(.caption2.weight(.semibold))
                     .lineLimit(1)
                     .accessibilityLabel("\(context.state.botName)已完成")
