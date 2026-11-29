@@ -6,6 +6,7 @@ final class BotWebViewController: UIViewController, WKNavigationDelegate, WKUIDe
     private let logger = Logger(subsystem: "com.boji1334.bojibot", category: "Browser")
     private let spinner = UIActivityIndicatorView(style: .medium)
     private let retryPanel = UIStackView()
+    private var pendingCompletion: CompletionRoute?
     private var lastPage = NavigationPolicy.home
     private var successfulSiteResponse = false
     private var downloads: [ObjectIdentifier: URL] = [:]
@@ -86,6 +87,46 @@ final class BotWebViewController: UIViewController, WKNavigationDelegate, WKUIDe
         browser.load(URLRequest(url: lastPage, timeoutInterval: 35))
     }
 
+    func openCompletion(_ route: CompletionRoute) {
+        pendingCompletion = route
+        loadViewIfNeeded()
+        if retryPanel.isHidden { applyCompletionRoute() }
+        else { loadPage() }
+    }
+
+    private func applyCompletionRoute() {
+        guard let route = pendingCompletion, let url = browser.url, NavigationPolicy.isSite(url), successfulSiteResponse else { return }
+        Task { @MainActor in
+            let result = try? await browser.callAsyncJavaScript("""
+                if (window.location.origin !== origin || !document.getElementById('app')) return false;
+                window.location.hash = fragment;
+                return true;
+                """, arguments: ["origin": NavigationPolicy.origin, "fragment": route.fragment], in: nil, contentWorld: .defaultClient)
+            if result as? Bool == true && pendingCompletion == route { pendingCompletion = nil }
+        }
+    }
+
+    // Same-origin enrollment uses the existing HttpOnly session; no cookies are read or copied to native code.
+    func enrollCompletion(_ settings: [String: Any]) async throws -> (Int, CompletionServerState?) {
+        guard let url = browser.url, NavigationPolicy.isSite(url), successfulSiteResponse else { return (0, nil) }
+        let result = try await browser.callAsyncJavaScript("""
+            if (window.location.origin !== origin) return { code: 0 };
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 7500);
+            try {
+                const reply = await fetch('/amb/api/mobile/completion/enroll', {
+                    method: 'PUT', credentials: 'same-origin', redirect: 'error', cache: 'no-store', signal: controller.signal,
+                    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(settings)
+                });
+                return { code: reply.status, state: reply.ok ? await reply.json() : null };
+            } finally { clearTimeout(timer); }
+            """, arguments: ["origin": NavigationPolicy.origin, "settings": settings], in: nil, contentWorld: .defaultClient)
+        guard let body = result as? [String: Any], let code = body["code"] as? Int else { return (0, nil) }
+        guard code == 200, let payload = body["state"] as? [String: Any] else { return (code, nil) }
+        let data = try JSONSerialization.data(withJSONObject: payload)
+        return (code, try JSONDecoder().decode(CompletionServerState.self, from: data))
+    }
+
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         successfulSiteResponse = false
         if webView.url == nil { spinner.startAnimating() }
@@ -99,6 +140,8 @@ final class BotWebViewController: UIViewController, WKNavigationDelegate, WKUIDe
             // No URL, request parameters, cookies, or page contents in the smoke-test log.
             lastPage = url
             logger.notice("Boji Bot HTTPS document loaded")
+            applyCompletionRoute()
+            CompletionSettings.shared.webPageReady()
         }
     }
 

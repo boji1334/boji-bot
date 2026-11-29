@@ -1,3 +1,4 @@
+import type { SavedCompletion } from "../mobile/completion.js";
 /**
  * 后台任务服务（设计文档第 1–3、9–11 节，3a 部分）：任务、run 与输入的唯一写入者。
  *
@@ -153,6 +154,7 @@ export interface TaskNotification {
 
 export interface TaskServiceOptions {
   store: Store;
+  onSavedCompletion?: (result: SavedCompletion) => void;
   host: TaskHost;
   /** 微信、飞书的结果按主动消息的规则经出站队列发（没有就只写进会话历史）；任务的提问也经它推 */
   delivery?: Delivery;
@@ -1250,8 +1252,9 @@ export class TaskService {
     const files = outcome === "done" ? this.files(task, report?.files ?? []) : [];
     if (pushed) this.post(conv, task, id, purpose, text, files, hint);
     // 交付的文件跟着这条消息存下：网页对话里是文件卡片（图片直接显示），点开就能看
-    this.store.addMessage(conv.id, "assistant", text, undefined, { files });
+    const messageId = this.store.addMessage(conv.id, "assistant", text, undefined, { files });
     this.store.updateRun(runId, { delivery: id });
+    if (outcome === "done") this.o.onSavedCompletion?.({ id, conversationId: conv.id, messageId });
     this.note(conv.id, outcome === "done" ? `[后台任务「${task.title}」已完成，已把结果发给用户] ${text}` : `[后台任务「${task.title}」失败了，已告诉用户] ${text}`);
   }
 

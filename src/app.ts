@@ -1,3 +1,5 @@
+import { appleProvider } from "./mobile/apns.js";
+import { CompletionAlerts } from "./mobile/completion.js";
 import { WorkspaceService } from './workspaces/service.js';
 import { wireReasoningEffort } from "./llm/effort.js";
 import fs from "node:fs";
@@ -181,6 +183,7 @@ export class App {
   readonly access: AccessControl;
   /** 后台任务：自己的会话和文件夹，结果经出站队列回到请求它的会话；规则（3d）也由它跑（定时器是 tasks.scheduler） */
   readonly tasks: TaskService;
+  readonly mobileCompletion: CompletionAlerts;
   /** 事件触发的规则的入口：以后用户配置的 workload（事件源）在这里把事件交进来（见 tasks/rule-events.ts） */
   readonly ruleEvents: RuleEvents;
   /** "需要你"：所有机器人里在等人的事（侧栏、托盘角标、系统通知） */
@@ -234,6 +237,8 @@ export class App {
       log: logFilePath(),
     });
     this.store = new Store(path.join(config.dataDir, "anymodel.db"));
+    const pushWarn = (message: string) => log.warn(message);
+    this.mobileCompletion = new CompletionAlerts(this.store, appleProvider(process.env, pushWarn), pushWarn);
     this.workspaces = new WorkspaceService(this.store, config.dataDir, findAppRoot());
     this.workspaces.busy = id => this.runtime?.busyBots().includes(id) || this.tasks?.busy(id) || this.agent?.approvals.pendingAll().some(a => a.botId === id) || this.store.listTasks({ botId:id,open:true,limit:1 }).length > 0 || this.store.listRules({botId:id}).some(r => r.mode !== "off");
     this.workspaces.quiesce = (id,reason) => this.quiesceWorkspace(id,reason);
@@ -329,6 +334,7 @@ export class App {
       host: this.agent.taskHost(),
       delivery: this.delivery,
       approvals: this.agent.approvals,
+      onSavedCompletion: event => this.mobileCompletion.saved(event),
       onChange: () => this.attention.kick(),
       defaultModel: () => this.config.llm.defaultModel,
       route: (botId, model) => this.routeModel(botId, model),
@@ -361,6 +367,7 @@ export class App {
     // 出站队列的变化（结果留着等微信、发出去了、放弃了）：任务的"未送达"随之出现、消失
     this.delivery.onChange(() => this.attention.kick());
     this.runtime = new BotRuntime({
+      onSavedCompletion: event => this.mobileCompletion.saved(event),
       agent: this.agent,
       store: this.store,
       models: this.models,
@@ -829,6 +836,7 @@ export class App {
     for (const id of [...this.channels.keys()]) await this.stopBot(id);
     await this.agent.stop();
     await this.magpie?.stop();
+    await this.mobileCompletion.close();
     this.store.close();
     this.lock?.release();
     this.lock = undefined;

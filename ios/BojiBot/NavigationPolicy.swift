@@ -5,6 +5,8 @@ import Foundation
 enum NavigationPolicy {
     static let home = URL(string: "https://bot.boji1334.com/")!
 
+    static let origin = "https://bot.boji1334.com"
+
     static func isSite(_ url: URL) -> Bool {
         url.scheme?.lowercased() == "https"
             && url.host?.lowercased() == home.host

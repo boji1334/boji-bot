@@ -44,6 +44,7 @@ export class CodexHarness {
   private dbFile: string;
   private skillRoots: string[] = [];
   private version: string | null = null;
+  private manualGoalCompletions = new Set<string>();
   private goalTimers = new Map<string,NodeJS.Timeout>();
   private settlementTimer?: NodeJS.Timeout;
   constructor(private o: CodexOptions) {
@@ -235,7 +236,13 @@ export class CodexHarness {
     const id=p.threadId;if(!id)return;
     const alias=this.alias(id),root=this.root(id),r=this.runs.get(root),s=this.sessions.get(alias);let turn=r?.session.count??s?.count??1;
     if(r){r.lastEventAt=Date.now();r.revision=(r.revision??0)+1;}
-    if(s&&(method==='thread/goal/updated'||method==='thread/goal/cleared')){s.goal=method.endsWith('cleared')?null:p.goal;this.persist();this.event(id,'goal/updated',{goal:s.goal});this.scheduleGoal(s);}
+    if(s&&(method==='thread/goal/updated'||method==='thread/goal/cleared')){
+      const previous=s.goal;
+      s.goal=method.endsWith('cleared')?null:p.goal;
+      const completedInTurn=previous?.status==='active'&&s.goal?.status==='complete'&&alias===root
+        &&this.activeTurns.has(id)&&!this.manualGoalCompletions.has(alias)&&!this.scopeJobs(alias).length&&!this.scopeChildren(alias).length;
+      this.persist();this.event(id,'goal/updated',{goal:s.goal,...(completedInTurn?{completedInTurn:true}:{})});this.scheduleGoal(s);
+    }
     if(method==='turn/started'){if(s&&(!r||(alias===r.session.alias&&!r.counted))){turn=++s.count;if(r)r.counted=true;this.persist();}this.nativeUsage.delete(id);this.activeTurns.set(id,p.turn?.id);if(r&&alias===r.session.alias){r.nativeTurn=p.turn?.id;r.started=true;r.ended=undefined;clearTimeout(r.finishing);}if(s){s.turn=p.turn?.id;s.requestRetries=0;clearTimeout(this.goalTimers?.get(s.alias));this.goalTimers?.delete(s.alias);}this.emit({method:'session.status',params:{sessionId:alias,status:'running'}});this.event(id,'turn/start',{turn});this.event(id,'step/start',{turn,step:0});}
     if(method==='item/started'||method==='item/completed'){
       const i=p.item||{},done=method==='item/completed';
@@ -381,7 +388,10 @@ export class CodexHarness {
     if(change?.action==='clear'){await this.request('thread/goal/clear',{threadId:s.native,origin});s.goal=null;}
     else if(change){
       const status=({set:'active',pause:'paused',resume:'active',complete:'complete'} as const)[change.action];
-      const value=await this.request('thread/goal/set',{threadId:s.native,status,origin,...(change.objective?{objective:change.objective}:{}),...(change.tokenBudget!==undefined?{tokenBudget:change.tokenBudget}:{})});s.goal=value.goal;
+      if(change.action==='complete')this.manualGoalCompletions.add(alias);
+      try {
+        const value=await this.request('thread/goal/set',{threadId:s.native,status,origin,...(change.objective?{objective:change.objective}:{}),...(change.tokenBudget!==undefined?{tokenBudget:change.tokenBudget}:{})});s.goal=value.goal;
+      } finally { if(change.action==='complete')this.manualGoalCompletions.delete(alias); }
     }else{s.goal=(await this.request('thread/goal/get',{threadId:s.native})).goal;}
     if(change){s.resumeGoal=false;s.goalRecoveryAttempts=0;s.goalRecoveryError=undefined;}
     this.persist();this.scheduleGoal(s);return {goal:s.goal??null,synced:true,...(s.goalRecoveryError?{recovery:{blocked:true,error:s.goalRecoveryError}}:{})};

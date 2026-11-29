@@ -1,3 +1,4 @@
+import type { SavedCompletion } from "../mobile/completion.js";
 import { nativeOperation } from "../agent/native-controls.js";
 import { attachmentContext } from "./attachment-text.js";
 import { WorkspaceError } from '../workspaces/service.js';
@@ -98,6 +99,7 @@ export function storeInbound(workspace: string, ev: InboundEvent, now = new Date
 
 export interface RuntimeOptions {
   store: Store;
+  onSavedCompletion?: (result: SavedCompletion) => void;
   models: ModelClient;
   defaultModel: () => string;
   /** Enabled custom models are one inventory; image models bypass the chat/agent endpoints. */
@@ -165,12 +167,17 @@ export class TurnSaid {
   readonly received: string[] = [];
   private completedMessages = new Set<string>();
   readonly presented: string[] = [];
+  goalCompleted = false;
   /** 等代理启动时显示过的临时文字（「代理已就绪，正在处理…」）：第一段话来了就换掉 */
   provisional = false;
 
   constructor(private out: ReplySession) {}
 
   readonly observer = {
+    onEvent: (type: string, data: any) => {
+      if (type === "turn/start" || (type === "turn/end" && data?.reason?.kind !== "done")) this.goalCompleted = false;
+      if (type === "goal/updated") this.goalCompleted = data?.completedInTurn === true;
+    },
     onMessage: (update: import("../agent/reply-stream.js").AssistantTextUpdate) => {
       if (this.provisional) {
         this.provisional = false;
@@ -701,6 +708,14 @@ export class BotRuntime {
    * 代理回合；返回 false 表示宿主不可用且尚无任何输出（调用方回退到纯对话），
    * "starting" 表示代理进程在等待时限内没有启动好（同样回退，启动在后台继续）。
    */
+  private savedGoal(conversationId: string, messageId: number) {
+    const conv = this.opts.store.getConversation(conversationId);
+    // A group relay's turn is not a native per-Bot console goal.
+    if (conv?.channel === "web" && conv.peerId === "console" && conv.kind === "dm") {
+      this.opts.onSavedCompletion?.({ id: `goal:${conversationId}:${messageId}`, conversationId, messageId });
+    }
+  }
+
   private async handleAgent(
     agent: AgentManager,
     botId: string,
@@ -828,6 +843,7 @@ export class BotRuntime {
       inflight.userStored = true;
       const reply = said.reply(r.text, t("runtime.doneNoText"));
       const messageId = store.addMessage(convId, "assistant", reply.text, [...steps.values()], { interim: reply.interim, files: r.files });
+      if (said.goalCompleted && !signal.aborted && r.text.trim()) this.savedGoal(convId, messageId);
       await out.apply({ type: "stream.finish", text: reply.text, messageId });
       for (const f of r.files ?? []) {
         try {
@@ -946,6 +962,7 @@ export class BotRuntime {
       }
       const reply = said.reply(res.text, t("runtime.jobDoneNoText"));
       const messageId = store.addMessage(convId, "assistant", reply.text, [...steps.values()], { interim: reply.interim, files: res.files });
+      if (said.goalCompleted && !fl.abort.signal.aborted && res.text.trim()) this.savedGoal(convId, messageId);
       await out.apply({ type: "stream.finish", text: reply.text, messageId });
       for (const f of res.files ?? []) {
         try {

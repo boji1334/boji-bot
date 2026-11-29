@@ -4,6 +4,81 @@
 	classes = {};
 	objectVersion = 56;
 	objects = {
+		B01334000000000000000005 = {isa = PBXBuildFile; fileRef = B01334000000000000000016; };
+		B01334000000000000000006 = {isa = PBXBuildFile; fileRef = B01334000000000000000017; };
+		B01334000000000000000007 = {isa = PBXBuildFile; fileRef = B01334000000000000000018; };
+		B0133400000000000000000A = {isa = PBXBuildFile; fileRef = B01334000000000000000017; };
+		B0133400000000000000000B = {isa = PBXBuildFile; fileRef = B01334000000000000000018; };
+		B0133400000000000000000C = {isa = PBXBuildFile; fileRef = B01334000000000000000019; };
+		B01334000000000000000008 = {isa = PBXBuildFile; fileRef = B0133400000000000000001A; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		B01334000000000000000016 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompletionSettings.swift; sourceTree = "<group>"; };
+		B01334000000000000000017 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompletionRoute.swift; sourceTree = "<group>"; };
+		B01334000000000000000018 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompletionActivityAttributes.swift; sourceTree = "<group>"; };
+		B01334000000000000000019 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BojiBotActivity.swift; sourceTree = "<group>"; };
+		B0133400000000000000001B = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		B0133400000000000000001C = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		B0133400000000000000001D = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = BojiBot.entitlements; sourceTree = "<group>"; };
+		B0133400000000000000001A = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = BojiBotActivity.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		B01334000000000000000024 = {isa = PBXGroup; children = (B01334000000000000000017, B01334000000000000000018); path = Shared; sourceTree = "<group>"; };
+		B01334000000000000000025 = {isa = PBXGroup; children = (B01334000000000000000019, B0133400000000000000001B); path = BojiBotActivity; sourceTree = "<group>"; };
+		B01334000000000000000034 = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 13; files = (B01334000000000000000008); name = "Embed App Extensions"; runOnlyForDeploymentPostprocessing = 0; };
+		B01334000000000000000035 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (B0133400000000000000000A, B0133400000000000000000B, B0133400000000000000000C); runOnlyForDeploymentPostprocessing = 0; };
+		B01334000000000000000036 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		B01334000000000000000037 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		B01334000000000000000042 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B01334000000000000000062;
+			buildPhases = (B01334000000000000000035, B01334000000000000000036, B01334000000000000000037);
+			buildRules = ();
+			dependencies = ();
+			name = BojiBotActivity;
+			productName = BojiBotActivity;
+			productReference = B0133400000000000000001A;
+			productType = "com.apple.product-type.app-extension";
+		};
+		B01334000000000000000043 = {isa = PBXContainerItemProxy; containerPortal = B01334000000000000000041; proxyType = 1; remoteGlobalIDString = B01334000000000000000042; remoteInfo = BojiBotActivity; };
+		B01334000000000000000044 = {isa = PBXTargetDependency; target = B01334000000000000000042; targetProxy = B01334000000000000000043; };
+		B01334000000000000000054 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = BojiBotActivity/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Boji Bot Activity";
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks");
+				MARKETING_VERSION = 0.2.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.boji1334.bojibot.activity;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		B01334000000000000000055 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = BojiBotActivity/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Boji Bot Activity";
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks");
+				MARKETING_VERSION = 0.2.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.boji1334.bojibot.activity;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		B01334000000000000000062 = {isa = XCConfigurationList; buildConfigurations = (B01334000000000000000054, B01334000000000000000055); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 		B01334000000000000000001 = {isa = PBXBuildFile; fileRef = B01334000000000000000011; };
 		B01334000000000000000002 = {isa = PBXBuildFile; fileRef = B01334000000000000000012; };
 		B01334000000000000000003 = {isa = PBXBuildFile; fileRef = B01334000000000000000013; };
@@ -15,20 +90,20 @@
 		B01334000000000000000015 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = BojiBot.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B01334000000000000000021 = {
 			isa = PBXGroup;
-			children = (B01334000000000000000022, B01334000000000000000023);
+			children = (B01334000000000000000022, B01334000000000000000024, B01334000000000000000025, B01334000000000000000023);
 			sourceTree = "<group>";
 		};
 		B01334000000000000000022 = {
 			isa = PBXGroup;
-			children = (B01334000000000000000011, B01334000000000000000012, B01334000000000000000013, B01334000000000000000014);
+			children = (B01334000000000000000011, B01334000000000000000012, B01334000000000000000013, B01334000000000000000014, B01334000000000000000016, B0133400000000000000001C, B0133400000000000000001D);
 			path = BojiBot;
 			sourceTree = "<group>";
 		};
-		B01334000000000000000023 = {isa = PBXGroup; children = (B01334000000000000000015); name = Products; sourceTree = "<group>"; };
+		B01334000000000000000023 = {isa = PBXGroup; children = (B01334000000000000000015, B0133400000000000000001A); name = Products; sourceTree = "<group>"; };
 		B01334000000000000000031 = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = (B01334000000000000000001, B01334000000000000000002, B01334000000000000000003);
+			files = (B01334000000000000000001, B01334000000000000000002, B01334000000000000000003, B01334000000000000000005, B01334000000000000000006, B01334000000000000000007);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		B01334000000000000000032 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
@@ -36,9 +111,9 @@
 		B01334000000000000000040 = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = B01334000000000000000061;
-			buildPhases = (B01334000000000000000031, B01334000000000000000032, B01334000000000000000033);
+			buildPhases = (B01334000000000000000031, B01334000000000000000032, B01334000000000000000033, B01334000000000000000034);
 			buildRules = ();
-			dependencies = ();
+			dependencies = (B01334000000000000000044);
 			name = BojiBot;
 			productName = BojiBot;
 			productReference = B01334000000000000000015;
@@ -49,7 +124,7 @@
 			attributes = {
 				LastSwiftUpdateCheck = 2600;
 				LastUpgradeCheck = 2600;
-				TargetAttributes = { B01334000000000000000040 = { CreatedOnToolsVersion = 26.0; }; };
+				TargetAttributes = { B01334000000000000000040 = { CreatedOnToolsVersion = 26.0; SystemCapabilities = { com.apple.Push = { enabled = 1; }; }; }; B01334000000000000000042 = { CreatedOnToolsVersion = 26.0; }; };
 			};
 			buildConfigurationList = B01334000000000000000060;
 			compatibilityVersion = "Xcode 14.0";
@@ -60,7 +135,7 @@
 			productRefGroup = B01334000000000000000023;
 			projectDirPath = "";
 			projectRoot = "";
-			targets = (B01334000000000000000040);
+			targets = (B01334000000000000000040, B01334000000000000000042);
 		};
 		B01334000000000000000050 = {
 			isa = XCBuildConfiguration;
@@ -87,9 +162,12 @@
 		B01334000000000000000052 = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				BOJI_APNS_ENVIRONMENT = development;
+				CODE_SIGN_ENTITLEMENTS = BojiBot/BojiBot.entitlements;
+				INFOPLIST_FILE = BojiBot/Info.plist;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Boji Bot";
 				INFOPLIST_KEY_NSCameraUsageDescription = "在您选择拍照上传附件时使用相机。";
@@ -97,7 +175,7 @@
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 0.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.boji1334.bojibot;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -109,9 +187,12 @@
 		B01334000000000000000053 = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				BOJI_APNS_ENVIRONMENT = production;
+				CODE_SIGN_ENTITLEMENTS = BojiBot/BojiBot.entitlements;
+				INFOPLIST_FILE = BojiBot/Info.plist;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Boji Bot";
 				INFOPLIST_KEY_NSCameraUsageDescription = "在您选择拍照上传附件时使用相机。";
@@ -119,7 +200,7 @@
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 0.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.boji1334.bojibot;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

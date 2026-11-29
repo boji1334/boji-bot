@@ -1,3 +1,5 @@
+import { IOS_ORIGIN } from "../mobile/apns.js";
+import { COMPLETION_DEVICE, COMPLETION_ENROLL, COMPLETION_RESULT, CompletionHttpError } from "../mobile/completion.js";
 import { nativeMode } from "../agent/native-controls.js";
 import { goalChange } from "../agent/goals.js";
 import { resolveSkillSelection } from "../agent/skills.js";
@@ -91,13 +93,13 @@ class HttpError extends Error {
   }
 }
 
-async function readJson(req: http.IncomingMessage): Promise<any> {
+async function readJson(req: http.IncomingMessage, limit = 1_000_000): Promise<any> {
   const ct = String(req.headers["content-type"] || "");
   if (!ct.includes("application/json")) throw new HttpError(415, t("web.needJson"));
   let body = "";
   for await (const c of req) {
     body += c;
-    if (body.length > 1_000_000) throw new HttpError(413, t("web.bodyTooLarge"));
+    if (body.length > limit) throw new HttpError(413, t("web.bodyTooLarge"));
   }
   return body ? JSON.parse(body) : {};
 }
@@ -350,6 +352,8 @@ export async function startWebServer(app: App, opts: { port?: number; host?: str
       res.writeHead(421).end("bad host");
       return false;
     }
+    // This exact write route authenticates its own installation-only bearer in api().
+    if (req.method === "PUT" && url.pathname === COMPLETION_DEVICE) return true;
     if (!token) return true;
     if (browserTokenLogin(req, url, res)) return false;
     // 目录 Bot 的界面跑在不透明来源的沙箱里，带不上 Cookie；这条路径下只有静态文件，没有用户数据（web/botapp.ts）
@@ -380,6 +384,25 @@ export async function startWebServer(app: App, opts: { port?: number; host?: str
     if (rawUpload && (!/^application\/octet-stream\s*(;|$)/i.test(String(req.headers["content-type"] || "").trim()) || !req.headers["x-upload-name"])) throw new HttpError(415, "附件上传需要二进制类型和文件名");
     if (!rawUpload && (m === "POST" || m === "PUT" || m === "PATCH") && !/^application\/json\s*(;|$)/i.test(String(req.headers["content-type"] || "").trim())) {
       throw new HttpError(415, t("web.needJson"));
+    }
+
+    if (m === "PUT" && (url.pathname === COMPLETION_DEVICE || url.pathname === COMPLETION_ENROLL)) {
+      const enroll = url.pathname === COMPLETION_ENROLL;
+      if (!token) throw new HttpError(403, "iPhone alerts require authenticated web access");
+      const origin = req.headers.origin;
+      if (enroll ? (origin !== undefined && origin !== IOS_ORIGIN) : origin !== undefined) throw new HttpError(403, "Invalid iPhone alert origin");
+      const body = await readJson(req, 12_000).catch(error => {
+        if (error instanceof SyntaxError) throw new HttpError(400, "Invalid iPhone settings JSON");
+        throw error;
+      });
+      const key = enroll ? body?.key : String(req.headers.authorization ?? "").match(/^Bearer ([a-f0-9]{64})$/i)?.[1];
+      return send(res, 200, app.mobileCompletion.register(key, body, enroll));
+    }
+
+    if (m === "GET" && url.pathname === COMPLETION_RESULT) {
+      const message = app.mobileCompletion.result(url.searchParams.get("kind") ?? "", url.searchParams.get("routeId") ?? "", Number(url.searchParams.get("messageId")));
+      if (!message) throw new HttpError(404, "Task result not found in this conversation");
+      return send(res, 200, publicMessage(message));
     }
 
     if (await workspaceApi(app,req,res,url,seg,() => readJson(req),send)) return;
@@ -1424,7 +1447,7 @@ export async function startWebServer(app: App, opts: { port?: number; host?: str
     if (!authorized(req, url, res)) return;
     if (url.pathname.startsWith("/amb/api/")) {
       api(req, res, url).catch((e) => {
-        const status = e instanceof WorkspaceError ? 409 : (e instanceof HttpError || e instanceof GroupHttpError) ? e.status : 500;
+        const status = e instanceof WorkspaceError ? 409 : (e instanceof HttpError || e instanceof GroupHttpError || e instanceof CompletionHttpError) ? e.status : 500;
         if (status === 500) log.error("api error", { path: url.pathname, message: (e as Error).message });
         if (!res.headersSent) send(res, status, { error: (e as Error).message });
       });

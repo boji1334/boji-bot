@@ -17,6 +17,7 @@ xcodebuild -project ios/BojiBot.xcodeproj -scheme BojiBot -configuration Debug \
   CODE_SIGNING_ALLOWED=NO -quiet build
 app="$work/build/Build/Products/Debug-iphonesimulator/BojiBot.app"
 # A local ad-hoc signature is for the simulator app only. It does not sign the device IPA.
+codesign --force --sign - "$app/PlugIns/BojiBotActivity.appex"
 codesign --force --sign - "$app"
 xcrun simctl bootstatus "$device" -b
 xcrun simctl install "$device" "$app"

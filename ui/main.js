@@ -53,7 +53,8 @@ function parseHash() {
   const [kind, a, b, c] = location.hash.replace(/^#\/?/, "").split("/").map((x) => decodeURIComponent(x || ""));
   if (kind === "settings") return { view: "settings", tab: TABS.some(([t]) => t === a) ? a : "general", row: b || "" };
   if (kind === "bot" && a && b === "settings") return { view: "bot-settings", botId: a, section: c || "" };
-  if (kind === "group" && a) return { view: "group", groupId: a };
+  const resultMessageId = b === "result" && /^[1-9]\d{0,15}$/.test(c) && Number.isSafeInteger(Number(c)) ? Number(c) : 0;
+  if (kind === "group" && a) return { view: "group", groupId: a, resultMessageId };
   if (kind === "new") return { view: "new" };
   if (kind === "terminal") return { view: "terminal" };
   if (kind === "office") return { view: "office" };
@@ -62,7 +63,7 @@ function parseHash() {
   if (kind === "app" && a) return { view: "app", botId: a };
   if (kind === "preview" && a) return { view: "preview", catalogId: a };
   if (kind === "models") return { view: "settings", tab: "modelflare", row: "" }; // 旧链接
-  return { view: "chat", botId: kind === "chat" ? a : "" };
+  return { view: "chat", botId: kind === "chat" ? a : "", resultMessageId: kind === "chat" && a ? resultMessageId : 0 };
 }
 const go = (path) => {
   if (location.hash !== "#" + path) location.hash = path;
@@ -530,7 +531,7 @@ function App() {
         <${IconButton} icon="panel" label=${t(navOpen ? "app.closeNavigation" : "app.openNavigation")} aria-expanded=${navOpen} onClick=${() => setNavOpen(v => !v)} />
         <span>${view === "terminal" ? t("custom.terminal.title") : officeOpen ? t("office.title") : bot?.name || "boji1334yd-bot"}</span>
       </div>
-      ${view === "chat" && bot && html`<${ChatScreen} key=${bot.id} bot=${bot} models=${models} modelsError=${modelsError} reloadModels=${reloadModels}
+      ${view === "chat" && bot && html`<${ChatScreen} key=${bot.id} bot=${bot} resultMessageId=${route.resultMessageId} models=${models} modelsError=${modelsError} reloadModels=${reloadModels}
         defaultModel=${settings && settings.defaultModel} infoOpen=${infoOpen} onToggleInfo=${() => {setFilePreview(null);setInfoOpen((v) => !v);}}
         onWorking=${onWorking} pending=${pending[bot.id] || 0} serverBusy=${!!agentWorking[bot.id]} onOpenSettings=${openSettings} onOpenBotSettings=${openBotSettings} onBotUpdated=${onBotUpdated}
         account=${managed ? account : null} onAccount=${setAccount} />`}
@@ -540,7 +541,7 @@ function App() {
       ${(view === "preview" || (view === "app" && bot && bot.app)) && html`<${BotAppScreen} key=${view === "preview" ? route.catalogId : bot.app.catalogId} catalogId=${view === "preview" ? route.catalogId : bot.app.catalogId} bot=${view === "preview" ? (bots || []).find((b) => b.app?.catalogId === route.catalogId) || null : bot}
         onInstalled=${onInstalled} onBotUpdated=${onBotUpdated} onOpenBotSettings=${openBotSettings} onOpenSettings=${openSettings}
         chatProps=${{ models, modelsError, reloadModels, defaultModel: settings && settings.defaultModel, onWorking, pending: (bot && pending[bot.id]) || 0, serverBusy: !!(bot && agentWorking[bot.id]), onOpenSettings: openSettings, onOpenBotSettings: openBotSettings, onBotUpdated, account: managed ? account : null, onAccount: setAccount }} />`}
-      ${view === "group" && routedGroup && bots && html`<${GroupScreen} key=${routedGroup.id} group=${routedGroup} bots=${bots} models=${models} modelsError=${modelsError} reloadModels=${reloadModels} onEdit=${() => setGroupSheet({ group: routedGroup })} onOpenSettings=${openSettings} onChanged=${reloadGroups} />`}
+      ${view === "group" && routedGroup && bots && html`<${GroupScreen} key=${routedGroup.id} group=${routedGroup} resultMessageId=${route.resultMessageId} bots=${bots} models=${models} modelsError=${modelsError} reloadModels=${reloadModels} onEdit=${() => setGroupSheet({ group: routedGroup })} onOpenSettings=${openSettings} onChanged=${reloadGroups} />`}
       ${view === "group" && groupsData && !routedGroup && html`<div class="empty-state"><b>${t("app.groupMissing")}</b><button type="button" class="text" onClick=${() => openChat()}>${t("app.backToChat")}</button></div>`}
       ${(view === "new" || (view === "chat" && bots && !bots.length)) && html`<${NewBotScreen} first=${!!bots && !bots.length}
         onCreated=${onCreated} onCancel=${bots && bots.length ? () => openChat() : null} />`}

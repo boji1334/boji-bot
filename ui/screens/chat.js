@@ -1,3 +1,4 @@
+import { useCompletionResult } from "../components/completion-result.js";
 import { NativeControls } from "../components/native-controls.js";
 import {RuntimeUpdate} from '../components/runtime-update.js';
 import { commandChoices, composerAction, clearCommandDraft } from "../lib/composer-commands.js";
@@ -267,7 +268,7 @@ export function ErrorNotice({ text, onRetry, onFixKey, source = "" }) {
     ${onRetry && html`<button type="button" class="btn" onClick=${onRetry}>${t("common.retry")}</button>`}`}>${auth ? (source ? t("chat.error.officialKeyInvalid", { name: source }) : t("chat.error.authInvalid")) : text}<//>`;
 }
 
-export function ChatScreen({ bot, models, modelsError, reloadModels, defaultModel, infoOpen, onToggleInfo, onWorking, onOpenSettings, onOpenBotSettings, onBotUpdated, pending = 0, serverBusy = false, account, onAccount }) {
+export function ChatScreen({ bot, resultMessageId, models, modelsError, reloadModels, defaultModel, infoOpen, onToggleInfo, onWorking, onOpenSettings, onOpenBotSettings, onBotUpdated, pending = 0, serverBusy = false, account, onAccount }) {
   const initial=useMemo(()=>cachedChat(bot.id,{forPaint:true,busy:serverBusy}),[bot.id]);
   const [items, setItems] = useState(()=>initial?toItems(historyTail(initial.messages)):null);
   const [connection, setConnection] = useState(null);
@@ -1051,7 +1052,7 @@ export function ChatScreen({ bot, models, modelsError, reloadModels, defaultMode
           </section>`)}
           ${files(it)}`;
         const inlineProgress = it.live || it.continues;
-        out.push(html`<div class=${`${cls}${it.id === lastAi ? " last" : ""}`} key=${it.id}>
+        out.push(html`<div class=${`${cls}${it.id === lastAi ? " last" : ""}`} key=${it.id} data-completion-message=${it.role === "assistant" && !it.live ? it.mid : undefined}>
           ${it.role !== "user" && html`<${MessageAvatar} bot=${bot} live=${it.live} waiting=${pending > 0} stopping=${stopping} text=${it.text} />`}
           ${it.role === "user"
             ? html`${it.text && html`<div class="msg" data-chat-bubble="simple"><${Linkified} text=${it.text} /></div>`}${files(it)}
@@ -1092,6 +1093,7 @@ export function ChatScreen({ bot, models, modelsError, reloadModels, defaultMode
     return out;
   }, [items, generating, stopping, pending, chipsAfter, lang, canOpen, bot]);
 
+  const completionResult = useCompletionResult({ messageId: resultMessageId, kind: "chat", routeId: bot.id, rows, loaded: !!items, scroller, stick, canOpen });
   const activeItem = generating && ((items || []).findLast(it => it.live && it.role === 'assistant' && it.turn === following.current?.turn)
     || (items || []).findLast(it => it.live && it.role === 'assistant'));
   const empty = items && items.length === 0;
@@ -1138,6 +1140,7 @@ export function ChatScreen({ bot, models, modelsError, reloadModels, defaultMode
               </div>`}
           <${PwshHint} />
         </div>`}
+        ${completionResult}
         ${rows}
         ${!generating && html`<${ConversationWork} tasks=${tasks} onChanged=${loadTasks} onProgress=${taskProgress}/>`}
       </div>

@@ -946,6 +946,11 @@ export class Store {
     const r = this.db.prepare("SELECT MAX(created_at) AS at FROM messages WHERE conversation_id = ? AND role = 'user'").get(conversationId) as Row;
     return Number(r?.at ?? 0) || 0;
   }
+  messageDetails(id: number): Message | undefined {
+    const row = this.db.prepare(`SELECT id, conversation_id, role, content, created_at, interim, files, interruptions,
+      CASE WHEN json_valid(activity) THEN json_array_length(activity) ELSE 0 END AS steps FROM messages WHERE id = ?`).get(id) as Row | undefined;
+    return row ? this.toMessage(row) : undefined;
+  }
   /** 一条消息（任务详情里的「来自」：请求那条用户消息） */
   getMessage(id: number): Message | undefined {
     const r = this.db.prepare("SELECT id, conversation_id, role, content, created_at FROM messages WHERE id = ?").get(id) as Row | undefined;

@@ -10,6 +10,7 @@ import { api, attachGroup } from "../lib/api.js";
 import { failed, saved, useStore } from "../lib/store.js";
 import { fmtSep } from "../lib/format.js";
 import { prefs } from "../lib/prefs.js";
+import { useCompletionResult } from "../components/completion-result.js";
 import { useComposerDraft } from "../lib/use-composer-draft.js";
 import { t, useLang } from "../lib/i18n.js";
 import { notify, plainSnippet } from "../lib/notify.js";
@@ -87,7 +88,7 @@ export function GroupSheet({ group, bots, onClose, onSaved }) {
   <//>`;
 }
 
-export function GroupScreen({ group, bots, onEdit, onOpenSettings, onChanged }) {
+export function GroupScreen({ group, resultMessageId, bots, onEdit, onOpenSettings, onChanged }) {
   const [items, setItems] = useState(null);
   const [lives, setLives] = useState([]);
   const [queued, setQueued] = useState([]);
@@ -355,7 +356,7 @@ export function GroupScreen({ group, bots, onEdit, onOpenSettings, onChanged }) 
         out.push(html`<div class=${cls} key=${it.id}><div class="msg"><${Linkified} text=${it.text} /></div><${MsgActions} text=${it.text} at=${it.at} /></div>`);
       } else {
         const shown = shownText(it);
-        out.push(html`<div class=${`${cls}${it.id === lastAi ? " last" : ""}`} key=${it.id}>
+        out.push(html`<div class=${`${cls}${it.id === lastAi ? " last" : ""}`} key=${it.id} data-completion-message=${!it.live ? it.mid : undefined}>
           ${author}
           ${(it.live || it.steps) && html`<${WorkLine} live=${it.live} stopping=${it.live && (it.stopping || stopping)} text=${it.text} startedAt=${it.startedAt} steps=${it.activity} count=${it.steps} load=${it.mid ? loadActivity(it) : undefined} />`}
           ${(it.prompts || []).map((p) => html`<${PromptCard} key=${p.requestId} requestId=${p.requestId} fallback=${p.prompt} />`)}
@@ -371,6 +372,7 @@ export function GroupScreen({ group, bots, onEdit, onOpenSettings, onChanged }) 
     for (const p of pending) if (!shownIds.has(p.id)) out.push(html`<div class="msg-row assistant" key=${"p" + p.id}><${PromptCard} requestId=${p.id} fallback="" /></div>`);
     return out;
   }, [items, lives, pending, stopping, canOpen, bots, lang]);
+  const completionResult = useCompletionResult({ messageId: resultMessageId, kind: "group", routeId: group.id, rows, loaded: !!items, scroller, stick, canOpen });
 
   const empty = items && items.length === 0 && !lives.length;
   const canSend = !!text.trim();
@@ -392,6 +394,7 @@ export function GroupScreen({ group, bots, onEdit, onOpenSettings, onChanged }) 
           <h2>${group.name}</h2>
           <p>${t("group.empty")}</p>
         </div>`}
+        ${completionResult}
         ${rows}
       </div>
     </div>
