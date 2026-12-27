@@ -23,7 +23,12 @@ function arg(name, d) {
 }
 
 if (!fs.existsSync(path.join(src, "go.mod"))) {
-  console.error("vendor/magpie 不存在：请先运行 git submodule update --init --depth 1 vendor/magpie");
+  console.error("缺少 vendor/magpie/go.mod。");
+  if (fs.existsSync(path.join(root, ".git"))) {
+    console.error("请在项目根目录运行 git submodule update --init --recursive --depth 1");
+  } else {
+    console.error("GitHub ZIP 中的子模块为空。请按 README「快速开始」的 Download ZIP 步骤补齐 Magpie。");
+  }
   process.exit(1);
 }
 let gover;

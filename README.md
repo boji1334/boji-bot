@@ -14,10 +14,12 @@
 
 ## 快速开始
 
-准备 Git、Node.js 22.13 及以上版本（推荐 24）、npm 和 Go 1.26.8 及以上版本。下面这组命令可在 PowerShell、macOS 或 Linux 终端逐行运行。它会从固定的 Magpie 子模块编译网关，启动一个只监听本机的聊天实例。
+推荐安装 **Node.js 24**，另需 npm、Git 和 Go 1.26.8 或更高版本。基础聊天、DSH 执行引擎和设备连接器所需的最低 Node.js 版本分别为 22.13、22.19 和 24。首次安装需能访问 GitHub、npm 和 Go 模块源。先在同一终端用 `git --version`、`node -v`、`npm -v` 和 `go version` 确认工具可用。
+
+在 PowerShell、macOS 或 Linux 终端逐行运行。下面的命令会同时拉取固定版本的 Magpie 网关源码，并在本机启动独立实例。接入远程模型 API 时，本机只需运行工作台和网关，无需 GPU。
 
 ```sh
-git clone --recurse-submodules https://github.com/boji1334/boji-bot.git
+git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/boji1334/boji-bot.git
 cd boji-bot
 npm ci --ignore-scripts
 npm run build:magpie
@@ -25,20 +27,40 @@ npm run build
 node deploy/start-bot.mjs
 ```
 
-1. 打开 [本机工作台](http://127.0.0.1:3600/)，用启动器生成的访问令牌登录。端口被占用时，以终端打印的地址为准。
-2. 在另一终端读令牌。macOS / Linux 使用 `cat ~/.local/share/boji-bot/ui-token`，PowerShell 使用 `Get-Content "$HOME/.local/share/boji-bot/ui-token"`。指定了 `AMB_DATA_DIR` 时读该目录中的 `ui-token`。
-3. 在引导页选择「使用自己的 API Key」，或进入 **设置 → 模型服务 → 添加模型服务**。填入基址和密钥，读取并启用模型。向第一个 Bot 发送「只回复 OK」，检查实际回复和模型标记。
-4. 初始启动器使用 `AMB_AGENT=off`。需要命令、文件工具或后台执行时，在项目根目录准备运行时，结束前面的进程后按下方启动。
+<details>
+<summary>用了 GitHub 的 Download ZIP，或构建时提示缺少 vendor/magpie</summary>
+
+**下载 ZIP** 时，GitHub 会把子模块留空。解压后进入含有 `package.json` 的 `boji-bot-master` 目录，在空的 `vendor/magpie` 位置补齐网关。
+
+```sh
+git clone --depth 1 --branch v0.1.1720 https://github.com/yetone/magpie.git vendor/magpie
+git -C vendor/magpie rev-parse HEAD
+```
+
+第二条命令应输出 `e4ca47b0f246f76ecf16fef7eb9845026594c9ac`。Git 提示 `detached HEAD` 表示网关使用了指定标签。确认提交号后，从上面的 `npm ci --ignore-scripts` 继续。以后更新 ZIP 版时请解压到新目录，按新版说明准备依赖并沿用原数据目录。
+
+**已用 Git 克隆** 但漏了子模块时，在项目根目录运行 `git submodule update --init --recursive --depth 1`，然后继续安装。
+
+</details>
+
+1. 保持服务运行，在另一终端读取本实例的登录令牌。macOS / Linux 使用 `cat ~/.local/share/boji-bot/ui-token`，PowerShell 使用 `Get-Content "$HOME/.local/share/boji-bot/ui-token"`。指定了 `AMB_DATA_DIR` 时读该目录中的 `ui-token`。
+2. 打开 [本机工作台](http://127.0.0.1:3600/)，粘贴令牌登录。端口被占用时，以终端打印的地址为准。
+3. 选择「使用自己的 API Key」。接入兼容接口时再点「填写自己的 URL 和 Key」，填入服务名称、API 基址和自己的密钥，选择接口类型。点「读取模型列表」，勾选聊天模型，点「完成」和「验证并保存」。
+4. 选好默认模型，点「开始对话」。如果出现创建页，先给第一个 Bot 取名并创建。发送「只回复 OK」，检查回复和模型名称。后续可在 **设置 → 模型服务** 里管理模型。
+
+启动器默认开启基础聊天（`AMB_AGENT=off`）。需要执行命令、操作文件或运行后台任务时，展开下方步骤。
 
 <details>
 <summary>启用工具执行与本地听写</summary>
 
-工具运行时与语音资源可独立准备。听写需要支持 bzip2 的 tar，首次准备会下载并校验 SenseVoiceSmall 浏览器资源。
+在项目根目录按需执行。第一条安装 DSH，第二条下载并校验听写模型 SenseVoiceSmall，需要支持 bzip2 的 tar。
 
 ```sh
 npm run prepare:dsh
 npm run prepare:voice
 ```
+
+用 Ctrl+C 停止原进程，按操作系统选择下面一组命令，在同一数据目录启用工具。仅使用听写时沿用上面的聊天启动命令。
 
 **macOS / Linux**
 

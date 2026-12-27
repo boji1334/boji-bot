@@ -6,7 +6,7 @@
 
 ## 1. 构建镜像
 
-在仓库根目录执行。构建上下文为整个源码目录，Magpie 来自子模块。
+在仓库根目录执行。构建上下文为整个源码目录，Magpie 来自子模块。使用 GitHub ZIP 时，先按[快速开始](../../README.md#快速开始)中的 ZIP 步骤补齐 `vendor/magpie` 并核对版本，然后从下方的 `docker build` 开始。
 
 ```sh
 git submodule update --init --recursive
