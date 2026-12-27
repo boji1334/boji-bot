@@ -1,22 +1,47 @@
-# Boji Bot
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/brand/banner-dark.webp">
+    <img src="docs/assets/brand/banner-light.webp" width="100%" alt="Boji Bot">
+  </picture>
+</h1>
 
-**A self-hosted workspace for multi-agent research.** Let one bot design an experiment, another run it in a remote workspace, and a third review the results. Follow the handoffs, inspect GPU processes and open the resulting files in the same browser tab.
+<p align="center">
+  <strong>A self-hosted team of research agents</strong><br>
+  Give each bot a model. Coordinate experiments in chat, track GPU jobs and verify results against raw data.
+</p>
 
-[简体中文](README.md) · **English** · [Quick start](#quick-start) · [Lab walkthrough](docs/RESEARCH.md) · [Models](docs/MODELS.md) · [Deployment](docs/DEPLOY.md) · [Validation](docs/VALIDATION.md)
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/boji1334/boji-bot?color=167566&amp;labelColor=243844" alt="MIT license"></a>
+  <a href="package.json"><img src="https://img.shields.io/badge/Node.js-22.13%2B-167566?labelColor=243844&amp;logo=nodedotjs&amp;logoColor=white" alt="Node.js 22.13 or later"></a>
+  <a href="#quick-start"><img src="https://img.shields.io/badge/Go-1.26.8%2B-246998?labelColor=243844&amp;logo=go&amp;logoColor=white" alt="Go 1.26.8 or later"></a>
+</p>
 
-<a href="docs/assets/screenshots/studio-light.webp"><img src="docs/assets/screenshots/studio-light.webp" width="100%" alt="First floor with a glass office, desks and the live bot roster"></a>
+<p align="center">
+  <a href="README.md">中文</a> ·
+  <strong><a href="#quick-start">Start</a></strong> ·
+  <a href="#sample-experiment">Example</a> ·
+  <a href="#models-and-tools">Models</a> ·
+  <a href="docs/DEPLOY.md">Deploy</a>
+</p>
 
-| Team handoffs | Remote GPU activity |
-| :--- | :--- |
-| <a href="docs/assets/screenshots/group-dark.webp"><img src="docs/assets/screenshots/group-dark.webp" width="100%" alt="Four agents sharing a plan, scheduling jobs, analyzing data and reviewing results"></a> | <a href="docs/assets/screenshots/gpu-dark.webp"><img src="docs/assets/screenshots/gpu-dark.webp" width="100%" alt="Four GPUs and a process list with bot ownership"></a> |
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/en/overview-dark.webp">
+    <img src="docs/assets/screenshots/en/overview-light.webp" width="100%" alt="The Vision Lab group reviews nine runs on desktop while a phone shows GPU usage by bot">
+  </picture>
+</p>
 
-Open any screenshot at full size. All 31 images show the local web app in Chinese, using a fictional vision lab, a sample model catalog and simulated GPU readings. The numbers illustrate the interface.
+<p align="center">
+  <sub>Boji Bot with simulated data · <a href="docs/assets/screenshots/en/overview-light.webp">Light preview</a> · <a href="docs/assets/screenshots/en/overview-dark.webp">Dark preview</a></sub>
+</p>
 
 ## Quick start
 
-Use **Node.js 24** with npm, Git and Go 1.26.8 or newer. Basic chat works from Node.js 22.13. DSH dependencies require 22.19 or newer and the device connector requires 24 or newer. The first install needs access to GitHub, npm and Go modules. Check the tools in the same terminal with `git --version`, `node -v`, `npm -v` and `go version`.
+Install **Node.js 24**, npm, Git and **Go 1.26.8+**. Bring your own model service. A remote model API lets you run the workspace on a machine without a GPU. Server guides cover [Linux with Docker Compose](deploy/server/README.md) and [Mac mini with launchd](docs/DEPLOY.md).
 
-Run these commands in PowerShell or a macOS or Linux shell. They fetch the pinned Magpie gateway source and start an independent instance on the loopback interface. With a remote model API, the host can run the workspace and gateway without a GPU.
+### Start the workspace
+
+Run these commands in PowerShell or a macOS or Linux shell. The first install fetches the pinned Magpie gateway from GitHub and downloads dependencies from npm and Go module registries.
 
 ```sh
 git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/boji1334/boji-bot.git
@@ -30,217 +55,241 @@ node deploy/start-bot.mjs
 <details>
 <summary>Used Download ZIP or missing vendor/magpie during the build?</summary>
 
-**GitHub ZIP archives** leave the submodule empty. Extract the archive, enter the `boji-bot-master` folder containing `package.json` and fetch the gateway into the empty `vendor/magpie` location.
+**GitHub ZIP archives** leave the Magpie submodule empty. Extract the archive and open the `boji-bot-master` directory containing `package.json`. Fetch the gateway into the empty `vendor/magpie` directory.
 
 ```sh
 git clone --depth 1 --branch v0.1.1720 https://github.com/yetone/magpie.git vendor/magpie
 git -C vendor/magpie rev-parse HEAD
 ```
 
-The second command should print `e4ca47b0f246f76ecf16fef7eb9845026594c9ac`. The `detached HEAD` notice is expected for a pinned tag. Verify the commit, then continue from `npm ci --ignore-scripts` above. For ZIP upgrades, extract into a new folder, follow the new version’s dependency instructions and reuse the original data directory.
+The second command should print `e4ca47b0f246f76ecf16fef7eb9845026594c9ac`. A `detached HEAD` message is expected for a pinned tag. Resume at `npm ci --ignore-scripts` above.
 
-**Already cloned with Git?** If you missed the submodule, run `git submodule update --init --recursive --depth 1` in the project root before continuing.
+**Already cloned with Git?** Run `git submodule update --init --recursive --depth 1` from the project root to fetch the missing submodule.
 
 </details>
 
-1. Keep the service running and read its login token in a second terminal. Use `cat ~/.local/share/boji-bot/ui-token` on macOS or Linux, or `Get-Content "$HOME/.local/share/boji-bot/ui-token"` in PowerShell. A custom `AMB_DATA_DIR` moves `ui-token` into that directory.
-2. Open the [local workspace](http://127.0.0.1:3600/) and paste the token to sign in. If the port is busy, use the address printed at startup.
-3. Select **Use your own API key**. For a compatible endpoint, select **Use my own URL and key**, enter a service name, base URL and your own key, then choose the API type. Click **Read model list**, select a chat model, then click **Done** and **Validate and save**.
-4. Choose a default model and click **Start chatting**. Create your first bot if prompted. Send “Reply with OK” and check the reply and model label. Manage additional services in **Settings → Model services**.
+### Sign in and connect a model
 
-The launcher starts in chat mode (`AMB_AGENT=off`). Expand the steps below for commands, file tools and background execution.
+Leave the service running. Open another terminal to read the login token. If you set `AMB_DATA_DIR`, read `ui-token` from that directory.
+
+| Shell | Read the login token |
+| --- | --- |
+| PowerShell | `Get-Content "$HOME/.local/share/boji-bot/ui-token"` |
+| macOS / Linux | `cat ~/.local/share/boji-bot/ui-token` |
+
+1. Open the [local workspace](http://127.0.0.1:3600/) and paste the token. If the port is busy, use the URL in the startup log.
+2. Select **Use your own API key → Use my own URL and key**. Enter a service name, base URL and key, then choose the API type.
+3. Click **Read model list**, select a chat model, then click **Done → Validate and save**. Pick your default model and click **Start chatting**.
+4. Create a bot when prompted. Send “Reply with OK” and check the model name next to its response.
 
 <details>
-<summary>Enable agent tools and local dictation</summary>
+<summary>View the API form and model services</summary>
 
-Run either or both commands in the project root. The first installs DSH. The second downloads and verifies SenseVoiceSmall for dictation and requires tar with bzip2 support.
+<p align="center">
+  <a href="docs/assets/screenshots/en/gateway-light.webp"><img src="docs/assets/screenshots/en/gateway-light.webp" width="55%" alt="Custom endpoint with fields for the URL, key and API type"></a>
+</p>
 
-```sh
-npm run prepare:dsh
-npm run prepare:voice
+<a href="docs/assets/screenshots/en/providers-light.webp"><img src="docs/assets/screenshots/en/providers-light.webp" width="100%" alt="Model services with the gateway, defaults, Antigravity and Grok Build accounts"></a>
+
+</details>
+
+The launcher starts in chat mode (`AMB_AGENT=off`). You can try the example below right away. [Enable tools](#models-and-tools) for commands, workspace files and background tasks.
+
+## Sample experiment
+
+**Can a higher input resolution bring small-object recall to 70% while keeping inference at or below 13 ms per image?**
+
+Create two bots named **Analysis** and **Review**. Add both to a group and paste this example into a regular group message. Each member has a different question to answer from the same three rows.
+
+```text
+@Analysis Calculate mean recall and mean latency for the multi-scale runs.
+@Review Check each seed against both targets independently.
+Use recall >= 70% and latency_ms <= 13 ms.
+Report minimum recall, maximum latency and any seeds below target.
+
+seed,recall,latency_ms
+17,70.70%,12.24
+42,71.07%,12.32
+73,71.44%,12.40
 ```
 
-Stop the original process with Ctrl+C and use the commands for your OS below to enable tools with the same data directory. For dictation alone, use the chat launcher above.
+All three runs pass. Mean recall is **71.07%** and mean latency is **12.32 ms**. The lowest recall is **70.70%** and the highest latency is **12.40 ms**.
 
-**macOS / Linux**
+Try changing the recall for seed 17 to `69.90%` and send the message again. **Analysis** should report a mean recall of **70.80%**. **Review** should flag seed 17 for falling below the 70% threshold.
 
-```sh
-AMB_AGENT=dsh node deploy/start-bot.mjs
-```
+<a href="docs/assets/screenshots/en/data-light.webp"><img src="docs/assets/screenshots/en/data-light.webp" width="100%" alt="Summary statistics for three settings beside the nine validation rows in the CSV preview"></a>
+
+### Give the team a full experiment
+
+[Enable tools](#models-and-tools) for the bot running the experiment. Once the data and training script are ready, turn on **Automatic collaboration** in group settings. Click **Collaboration task** in the composer, mention each member and choose when they can start. A teammate can audit the evaluation code while training runs.
+
+| Bot | Start condition | Deliverable |
+| --- | --- | --- |
+| Design | Immediately | Fix the split, budget and seeds for 640, 800 and multi-scale inputs. |
+| Scheduler | After design approval | Check for existing jobs, submit nine runs and return IDs, first-step logs and checkpoint paths. |
+| Analysis | After validation | Pair runs by seed, export a CSV and flag missing values. |
+| Review | After analysis | Recompute metrics from logs, list failures and propose a next step. |
+
+<details>
+<summary>See assignments, group settings and replies</summary>
+
+<a href="docs/assets/screenshots/en/handoff-light.webp"><img src="docs/assets/screenshots/en/handoff-light.webp" width="100%" alt="Scheduler waits for Design, then Review checks the new measurements"></a>
+
+<p align="center">
+  <a href="docs/assets/screenshots/en/team-light.webp"><img src="docs/assets/screenshots/en/team-light.webp" width="55%" alt="Members, default recipient and automatic collaboration"></a>
+</p>
+
+| Light theme | Dark theme |
+| :---: | :---: |
+| <a href="docs/assets/screenshots/en/group-light.webp"><img src="docs/assets/screenshots/en/group-light.webp" width="100%" alt="Four members of Vision Lab report their results"></a> | <a href="docs/assets/screenshots/en/group-dark.webp"><img src="docs/assets/screenshots/en/group-dark.webp" width="100%" alt="Model labels and the activity timeline in dark mode"></a> |
+
+</details>
+
+For group goals with explicit numeric thresholds, Boji Bot can check JSON or CSV files attached to task reports. Save the four lines starting at `seed,recall,latency_ms` above as a CSV to check minimum recall and maximum latency against the targets. The walkthrough covers the full nine-run plan, evidence files and follow-up after a failed check. [Lab walkthrough](docs/RESEARCH.md) · [Validation logic](src/tasks/research.ts)
+
+## Remote training and background tasks
+
+A quiet chat can still have active training jobs. Open **Remote GPU Terminal** and search by user, PID or command. Inspect memory, power and utilization over time. Highlighting identifies processes owned by the SSH account. A bot label appears when the sampler also matches a process marker to a team member.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/en/gpu-dark.webp">
+    <img src="docs/assets/screenshots/en/gpu-light.webp" width="100%" alt="Four GPUs with utilization, memory use and process ownership by bot">
+  </picture>
+</p>
+
+| Question | Where to look |
+| --- | --- |
+| Where will the bot run commands? | Bind a directory under **Workspaces & devices** using SSH or a connector. Confirm the hostname and path. |
+| Is training advancing? | Find the job ID in the queue. Compare step counts and timestamps in two log samples with the latest GPU reading. |
+| Is the team waiting for me? | Check the background task, latest report and next wake-up in conversation details. **Needs you** lists questions and approvals. |
+| Should I resubmit after a restart? | Check recovered tasks, the original queue and checkpoints first to avoid duplicate work or overwritten results. |
+
+Workspace bindings control execution. GPU monitoring uses a separate read-only SSH sampler and requires `AMB_GPU_MONITOR=1`. [GPU setup](docs/DEPLOY.md#gpu) · [Task recovery](docs/ARCHITECTURE.md#长期任务与恢复) · [Light preview](docs/assets/screenshots/en/gpu-light.webp) · [Dark preview](docs/assets/screenshots/en/gpu-dark.webp)
+
+<details>
+<summary>Inspect devices, detailed trends, concurrency and approvals</summary>
+
+| Workspace and permissions | Execution device |
+| :---: | :---: |
+| <a href="docs/assets/screenshots/en/workspace-light.webp"><img src="docs/assets/screenshots/en/workspace-light.webp" width="100%" alt="Active working directory and permissions"></a> | <a href="docs/assets/screenshots/en/devices-light.webp"><img src="docs/assets/screenshots/en/devices-light.webp" width="100%" alt="Connect a computer or add an SSH server"></a> |
+
+<a href="docs/assets/screenshots/en/traces-light.webp"><img src="docs/assets/screenshots/en/traces-light.webp" width="100%" alt="Expanded single-GPU trace above the matching processes"></a>
+
+<a href="docs/assets/screenshots/en/needs-light.webp"><img src="docs/assets/screenshots/en/needs-light.webp" width="100%" alt="An evaluation command awaiting approval in Needs you"></a>
+
+| Concurrency and pause controls | Operation approvals |
+| :---: | :---: |
+| <a href="docs/assets/screenshots/en/background-light.webp"><img src="docs/assets/screenshots/en/background-light.webp" width="100%" alt="Background task limits and pause controls for each bot"></a> | <a href="docs/assets/screenshots/en/approval-light.webp"><img src="docs/assets/screenshots/en/approval-light.webp" width="100%" alt="Request approval, Approve for me and Full access presets"></a> |
+
+</details>
+
+## Models and tools
+
+Add a provider in **Settings → Model services**. Open **Group models**, choose a bot first, then pick its model. The choice applies to that member in the current group. Direct chats can use the bot default or a model selected in the composer.
+
+| Choose a bot | Choose its model |
+| :---: | :---: |
+| <a href="docs/assets/screenshots/en/members-light.webp"><img src="docs/assets/screenshots/en/members-light.webp" width="100%" alt="Group members with their current models"></a> | <a href="docs/assets/screenshots/en/model-light.webp"><img src="docs/assets/screenshots/en/model-light.webp" width="100%" alt="Provider filters and model choices for Scheduler"></a> |
+
+| Integration | Use it for | What you need |
+| --- | --- | --- |
+| Magpie gateway | Direct and group chats, tools on compatible models | A Chat Completions or Responses endpoint and key |
+| Antigravity / Gemini | Text chat, planning and independent review | Install `agy` on the host and sign in |
+| Grok Build | Text chat and review of shared results | Install `grok` on the host and complete device authorization |
+| DSH / native Codex | Commands, files and background tasks | An engine, a tool-capable model and a bound workspace |
+
+**Fast** requests priority processing from the provider. **Persistent** is a reasoning level available after native Codex confirms support for the selected model. Model lists and controls depend on the provider and runtime. [Model setup and troubleshooting](docs/MODELS.md)
+
+<details>
+<summary>Enable commands, file access and background tasks</summary>
+
+Basic chat requires Node.js 22.13+, DSH needs 22.19+ and the device connector requires 24+. Stop the chat process with Ctrl+C. From the project root, run the commands for your OS with the same data directory.
 
 **PowerShell**
 
 ```powershell
+npm run prepare:dsh
 $env:AMB_AGENT = "dsh"
 node deploy/start-bot.mjs
 ```
 
-For native Codex also set `AMB_AGENT_ENGINE=codex`. Remote workspaces need a connector or SSH configuration. See [engines and permissions](docs/MODELS.md) and [deployment](docs/DEPLOY.md).
+**macOS / Linux**
 
-</details>
-
-## Run an experiment with a team
-
-Suppose you want to know whether a higher input resolution improves small-object recall. Create four bots for design, scheduling, analysis and review. Put them in one group. Give each a measurable deliverable and mark which roles should wait for earlier results. Independent steps can start together.
-
-<a href="docs/assets/screenshots/group-light.webp"><img src="docs/assets/screenshots/group-light.webp" width="100%" alt="Group conversation showing individual models, results, tables and the activity timeline"></a>
-
-| Role | Assignment | Evidence |
-| --- | --- | --- |
-| Design | Fix splits, training budget and three seeds | Plan, configuration revision, stop criteria |
-| Scheduling | Check capacity and existing jobs before launching | Job IDs, first-step logs and checkpoint paths |
-| Analysis | Pair observations by seed and summarize recall and latency | Per-seed CSV and missing measurements |
-| Review | Compare the summary against logs and acceptance criteria | Verdict, negative results and next step |
-
-<a href="docs/assets/screenshots/handoff-light.webp"><img src="docs/assets/screenshots/handoff-light.webp" width="100%" alt="Collaboration editor with prerequisites and per-member deliverables"></a>
-
-<details>
-<summary>Group membership, default recipient and automatic collaboration</summary>
-
-<p align="center"><a href="docs/assets/screenshots/team-light.webp"><img src="docs/assets/screenshots/team-light.webp" width="52%" alt="Group name, membership and automatic collaboration switch"></a></p>
-
-</details>
-
-The [lab walkthrough](docs/RESEARCH.md) includes a reusable task brief, sample results, common blockers and checks to run before resuming an experiment.
-
-## Choose a model for each member
-
-Open **Group model** in the composer, choose the bot first, then its service and model. In a direct chat, use the model selector in that conversation. Check the avatar, name and model label before sending.
-
-| 1 · Choose a bot | 2 · Choose a model |
-| :--- | :--- |
-| <a href="docs/assets/screenshots/members-light.webp"><img src="docs/assets/screenshots/members-light.webp" width="100%" alt="Member picker with each current model"></a> | <a href="docs/assets/screenshots/model-light.webp"><img src="docs/assets/screenshots/model-light.webp" width="100%" alt="Select a model for the training bot"></a> |
-
-Use a Chat Completions or Responses endpoint, or connect the Antigravity / Gemini and Grok Build command-line clients. Install and authorize the CLI on the host running Boji Bot. The available models and controls depend on the connected service.
-
-**Fast** requests a priority service tier. **Persistent** requires that native Codex confirm support for that reasoning level on the selected model. See [model setup](docs/MODELS.md) for capability checks and authentication troubleshooting.
-
-<details>
-<summary>Model services, account sign-in and API setup</summary>
-
-<a href="docs/assets/screenshots/providers-light.webp"><img src="docs/assets/screenshots/providers-light.webp" width="100%" alt="Gateway and account integration settings"></a>
-
-<p align="center"><a href="docs/assets/screenshots/gateway-light.webp"><img src="docs/assets/screenshots/gateway-light.webp" width="52%" alt="Custom service form with base URL, protocol and model discovery"></a></p>
-
-</details>
-
-## Remote workspaces and GPU processes
-
-A workspace binds a bot to a device and a directory. Check the hostname and working directory before launching a job. The GPU view shows utilization, temperature, power, memory and commands. Find a process by GPU, user, command or PID.
-
-<a href="docs/assets/screenshots/gpu-light.webp"><img src="docs/assets/screenshots/gpu-light.webp" width="100%" alt="Four GPU cards with load trends, memory, temperature, fans and training commands"></a>
-
-Compute processes under the SSH account are highlighted. A bot name appears when the sampler reads a valid marker and matches it to a bot. Workspace binding and GPU sampling are configured independently. [Configure GPU monitoring](docs/DEPLOY.md#gpu)
-
-<details>
-<summary>Workspaces, device connections and detailed trends</summary>
-
-| Workspace | Devices |
-| :--- | :--- |
-| <a href="docs/assets/screenshots/workspace-light.webp"><img src="docs/assets/screenshots/workspace-light.webp" width="100%" alt="Active bot workspace and permissions"></a> | <a href="docs/assets/screenshots/devices-light.webp"><img src="docs/assets/screenshots/devices-light.webp" width="100%" alt="Add a connector or SSH host"></a> |
-
-<a href="docs/assets/screenshots/traces-light.webp"><img src="docs/assets/screenshots/traces-light.webp" width="100%" alt="Expanded per-GPU utilization trace and process details"></a>
-
-</details>
-
-## Background work and requests for input
-
-A group reply, a background task and a remote job each have their own state. A quiet conversation can still have an active task. Check progress, member receipts and fresh GPU readings to see what the bot did, whether a job was accepted and whether it is advancing.
-
-<a href="docs/assets/screenshots/needs-light.webp"><img src="docs/assets/screenshots/needs-light.webp" width="100%" alt="Inbox collecting workspace commands that need a decision"></a>
-
-<details>
-<summary>Concurrency limits, pause controls and command approvals</summary>
-
-<a href="docs/assets/screenshots/background-light.webp"><img src="docs/assets/screenshots/background-light.webp" width="100%" alt="Per-bot concurrency and pause controls"></a>
-
-<a href="docs/assets/screenshots/approval-light.webp"><img src="docs/assets/screenshots/approval-light.webp" width="100%" alt="Three operation approval presets"></a>
-
-</details>
-
-The public build defaults to workspace permissions. Choose an approval policy for each bot. Full access allows tools to proceed without bot-level approval, within the capabilities of the device and its operating-system account.
-
-## Direct chats, dictation and attachments
-
-Type the context or mention teammates, then click the microphone. SenseVoiceSmall transcribes speech in the browser. Edit the draft while dictating, stop to proofread or use your configured send shortcut. The message contains the text and the attachments you selected.
-
-<a href="docs/assets/screenshots/chat-light.webp"><img src="docs/assets/screenshots/chat-light.webp" width="100%" alt="Direct chat with a result table and Markdown and CSV attachments"></a>
-
-Use **Preview** to read a plan, inspect formulas or compare CSV and Excel rows alongside a conversation. Zoom and pan images or inspect a ZIP listing. Resize the preview on desktop or open it as a reader on mobile.
-
-| Markdown plan | Per-seed measurements |
-| :--- | :--- |
-| <a href="docs/assets/screenshots/report-light.webp"><img src="docs/assets/screenshots/report-light.webp" width="100%" alt="Experimental controls in the Markdown preview"></a> | <a href="docs/assets/screenshots/data-light.webp"><img src="docs/assets/screenshots/data-light.webp" width="100%" alt="CSV preview grouped by seed and treatment"></a> |
-
-<details>
-<summary>Dark theme, slash commands and bot profile</summary>
-
-<a href="docs/assets/screenshots/chat-dark.webp"><img src="docs/assets/screenshots/chat-dark.webp" width="100%" alt="Dark chat and attachments"></a>
-
-<a href="docs/assets/screenshots/commands-light.webp"><img src="docs/assets/screenshots/commands-light.webp" width="100%" alt="Slash-command picker"></a>
-
-<a href="docs/assets/screenshots/bot-light.webp"><img src="docs/assets/screenshots/bot-light.webp" width="100%" alt="Configure an avatar, name, instructions and default model"></a>
-
-</details>
-
-## Two-floor office
-
-Open the agent workspace to see desks, a private office and the roster on the first floor. Upstairs you will find badminton, table tennis, billiards, tea tables and a quiet area. Open a conversation from the roster and check the task log for execution details.
-
-<a href="docs/assets/screenshots/lounge-light.webp"><img src="docs/assets/screenshots/lounge-light.webp" width="100%" alt="Second floor with separate sports courts, tea tables and a rest area"></a>
-
-## Mobile access and notifications
-
-Use the same HTTPS origin on a phone to continue a chat, assign work or check GPU activity. Enable notifications per conversation on a supported browser and grant push permission. The iPhone client and APNs server code require your own origin, signing and push credentials. [iPhone guide](ios/README.md)
-
-| Direct chat | Team assignments | GPU dashboard |
-| :---: | :---: | :---: |
-| <a href="docs/assets/screenshots/mobilechat-light.webp"><img src="docs/assets/screenshots/mobilechat-light.webp" width="100%" alt="Mobile direct chat"></a> | <a href="docs/assets/screenshots/mobilegroup-light.webp"><img src="docs/assets/screenshots/mobilegroup-light.webp" width="100%" alt="Mobile group assignment"></a> | <a href="docs/assets/screenshots/mobilegpu-light.webp"><img src="docs/assets/screenshots/mobilegpu-light.webp" width="100%" alt="Mobile GPU status"></a> |
-
-<details>
-<summary>Settings · General, appearance, connections and privacy</summary>
-
-| General | Appearance |
-| :--- | :--- |
-| <a href="docs/assets/screenshots/general-light.webp"><img src="docs/assets/screenshots/general-light.webp" width="100%" alt="Language and general preferences"></a> | <a href="docs/assets/screenshots/appearance-light.webp"><img src="docs/assets/screenshots/appearance-light.webp" width="100%" alt="Theme and text size"></a> |
-
-| Connections | Privacy and security |
-| :--- | :--- |
-| <a href="docs/assets/screenshots/connections-light.webp"><img src="docs/assets/screenshots/connections-light.webp" width="100%" alt="Messaging channels and integrations"></a> | <a href="docs/assets/screenshots/privacy-light.webp"><img src="docs/assets/screenshots/privacy-light.webp" width="100%" alt="Access and privacy controls"></a> |
-
-</details>
-
-## Deployment and architecture
-
-```mermaid
-flowchart TD
-  W["Browser / Mobile / iOS"] -->|HTTPS| E["Optional reverse proxy or FRP"]
-  E --> A["Boji Bot · Node.js"]
-  L["Local browser"] -->|127.0.0.1| A
-  A --> S["SQLite · Conversations and receipts"]
-  A --> G["Group coordination and tasks"]
-  G --> H["DSH / Codex"]
-  H --> X["Local workspace / SSH / Connector"]
-  A --> M["Magpie"] --> P["Model providers"]
-  A --> C["Antigravity / Grok Build CLI"]
-  A --> U["Optional GPU monitor"] -->|SSH| N["nvidia-smi"]
+```sh
+npm run prepare:dsh
+AMB_AGENT=dsh node deploy/start-bot.mjs
 ```
 
-The deployment host stores conversation history, configuration and workspaces. Remote model providers receive the relevant request context. Check authentication, HTTPS and proxy routing before enabling public access.
+The default approval mode is **Approve for me**. First ask the bot to report its hostname and current directory to verify the target. Native Codex also needs `AMB_AGENT_ENGINE=codex` and a compatible runtime. [Engines and permissions](docs/MODELS.md#开启执行能力) · [Device connector](connector/README.md)
 
-| Scenario | Guide |
+</details>
+
+## Everyday tools
+
+**Dictation and files.** Type context or mention teammates, then click the microphone to dictate in English or Chinese. SenseVoiceSmall transcribes in the browser. Edit the draft as you speak or use your send shortcut. Open **Preview** beside the chat to read Markdown and equations, compare spreadsheet rows, zoom in on images or inspect a ZIP listing.
+
+<details>
+<summary>Explore direct chat, file previews, slash commands and bot settings</summary>
+
+Run `npm run prepare:voice` in the project root to fetch and verify the dictation model. Use tar with bzip2 support. Allow microphone access on localhost or over HTTPS. [Dictation and notifications](docs/DEPLOY.md#本地听写与网页提醒)
+
+| Light theme | Dark theme |
+| :---: | :---: |
+| <a href="docs/assets/screenshots/en/chat-light.webp"><img src="docs/assets/screenshots/en/chat-light.webp" width="100%" alt="A direct conversation with a results table and downloadable files"></a> | <a href="docs/assets/screenshots/en/chat-dark.webp"><img src="docs/assets/screenshots/en/chat-dark.webp" width="100%" alt="Conversation and attachments in dark mode"></a> |
+
+<a href="docs/assets/screenshots/en/report-light.webp"><img src="docs/assets/screenshots/en/report-light.webp" width="100%" alt="The experimental protocol and controlled variables open beside the conversation"></a>
+
+| Slash commands | Bot settings |
+| :---: | :---: |
+| <a href="docs/assets/screenshots/en/commands-light.webp"><img src="docs/assets/screenshots/en/commands-light.webp" width="100%" alt="Type a slash to browse chat commands"></a> | <a href="docs/assets/screenshots/en/bot-light.webp"><img src="docs/assets/screenshots/en/bot-light.webp" width="100%" alt="Avatar, name and instructions for a bot"></a> |
+
+</details>
+
+**Two-floor office.** The agent workbench shows who is at their desk. Click a name to open the conversation. Idle agents can visit the upstairs games room, tea tables or quiet area.
+
+| First floor · Office | Second floor · Lounge |
+| :---: | :---: |
+| <a href="docs/assets/screenshots/en/studio-light.webp"><img src="docs/assets/screenshots/en/studio-light.webp" width="100%" alt="Team desks, private office and roster"></a> | <a href="docs/assets/screenshots/en/lounge-light.webp"><img src="docs/assets/screenshots/en/lounge-light.webp" width="100%" alt="Games, tea tables and a separate quiet area"></a> |
+
+**Mobile access.** Open the same HTTPS site to continue a chat, assign work or check GPUs. Allow browser push and enable completion alerts per conversation. Building the iPhone client requires your own site, signing identity and APNs credentials. [iPhone client](ios/README.md)
+
+<details>
+<summary>Browse mobile views and preferences</summary>
+
+| Direct chat | Assignments | GPU monitor |
+| :---: | :---: | :---: |
+| <a href="docs/assets/screenshots/en/mobilechat-light.webp"><img src="docs/assets/screenshots/en/mobilechat-light.webp" width="100%" alt="Experiment results on a phone"></a> | <a href="docs/assets/screenshots/en/mobilegroup-light.webp"><img src="docs/assets/screenshots/en/mobilegroup-light.webp" width="100%" alt="Set task dependencies on mobile"></a> | <a href="docs/assets/screenshots/en/mobilegpu-light.webp"><img src="docs/assets/screenshots/en/mobilegpu-light.webp" width="100%" alt="Check memory and bot attribution on a phone"></a> |
+
+| General | Appearance |
+| :---: | :---: |
+| <a href="docs/assets/screenshots/en/general-light.webp"><img src="docs/assets/screenshots/en/general-light.webp" width="100%" alt="Language, shortcuts and completion alerts"></a> | <a href="docs/assets/screenshots/en/appearance-light.webp"><img src="docs/assets/screenshots/en/appearance-light.webp" width="100%" alt="Theme, text size and font options"></a> |
+
+| Connections | Privacy and security |
+| :---: | :---: |
+| <a href="docs/assets/screenshots/en/connections-light.webp"><img src="docs/assets/screenshots/en/connections-light.webp" width="100%" alt="Messaging channels and external services"></a> | <a href="docs/assets/screenshots/en/privacy-light.webp"><img src="docs/assets/screenshots/en/privacy-light.webp" width="100%" alt="Key storage and login token settings"></a> |
+
+</details>
+
+## Self-hosting and development
+
+The host stores conversations, settings and task records. Files live on the device bound to the workspace. Remote providers receive the relevant conversation context. Verify login and HTTPS routing before enabling external access. The deployment, architecture and validation guides are in Chinese.
+
+| Goal | Documentation |
 | --- | --- |
-| Mac mini, HTTPS, FRP, GPU and backups | [Deployment guide](docs/DEPLOY.md) |
-| Linux containers and persistent storage | [Docker Compose](deploy/server/README.md) |
-| Model providers and CLI accounts | [Model configuration](docs/MODELS.md) |
-| From a task brief to reviewed results | [Research workflow](docs/RESEARCH.md) |
-| Source map, state and data flow | [Architecture notes](docs/ARCHITECTURE.md) |
-| Build a bot with a custom interface | [Bot framework](docs/bot-framework_en.md) |
-| Data and privacy | [Privacy notes](docs/privacy_en.md) |
+| Run a persistent server, set up a reverse proxy and back up data | [Mac mini and FRP](docs/DEPLOY.md) · [Linux containers](deploy/server/README.md) |
+| Explore message routing, dependencies and task recovery | [Architecture and data flow](docs/ARCHITECTURE.md) · [Privacy](docs/privacy_en.md) |
+| Create a bot with its own interface | [Bot framework](docs/bot-framework_en.md) · [Template](assets/bot-template) |
+| Check your deployment | [Installation results](docs/VALIDATION.md) · [Replication steps](docs/VALIDATION.md#在自己的实例上复核) · [Changelog](CHANGELOG_en.md) |
 
 ## Updates and verification
 
-For source deployments, back up the data directory, record the current commit and check the working tree. Stop the service during a maintenance window. Run these commands in the repository and restart with the previous environment. DSH deployments also need `npm run prepare:dsh`.
+Source installations follow [commits on master](https://github.com/boji1334/boji-bot/commits/master/). Runtime upgrades from the version panel depend on a separate update service.
+
+<details>
+<summary>Update a Git checkout or ZIP installation</summary>
+
+Record your commit and running tasks, then confirm the working tree is clean. Stop the service during a maintenance window and back up the data directory and workspaces. For a Git checkout, run these commands from the project root.
 
 ```sh
 git pull --ff-only origin master
@@ -251,7 +300,14 @@ npm run build
 npm run build:web
 ```
 
-The source launcher reads `ui/` directly. `build:web` also creates server assets and prepares dictation. Runtime updates in the version panel depend on a separate update service. Use the commands above for a source checkout.
+The source launcher reads `ui/` directly. `build:web` also prepares packaged assets and the dictation model. DSH users should run `npm run prepare:dsh` again. For ZIP installations, extract a fresh copy and follow its instructions for the submodule and dependencies.
+
+Restart with your original environment and data directory. Check conversations, models, task reports and remote jobs. [Upgrades and recovery](docs/DEPLOY.md#升级备份与恢复)
+
+</details>
+
+<details>
+<summary>Run type, translation, documentation and test checks</summary>
 
 ```sh
 npm run typecheck
@@ -260,8 +316,16 @@ npm run i18n:check
 npm test
 ```
 
-See [test coverage and skips](docs/VALIDATION.md) and the [changelog](CHANGELOG_en.md). When reporting an issue, include the commit, platform, launch method, minimal steps and redacted logs.
+`i18n:check` includes `docs:check`. Run `npm run docs:check` separately to check images, links and anchors in both READMEs. [Reproduce the build](docs/VALIDATION.md#复现构建与检查) · [Conditional skips](docs/VALIDATION.md#跳过项分布)
+
+</details>
+
+Fresh-install tests on Windows and Ubuntu (WSL 2) used a local mock model API. They covered sign-in, model setup, direct chat, two-bot group chat and restart recovery. See the test report for coverage of live accounts, remote GPUs, containers and notifications. [Validation scope](docs/VALIDATION.md#部署端验收)
+
+Reproductions, documentation fixes and code contributions are welcome. Include your commit, operating system, startup method, expected result and redacted logs when filing a bug. [Open an issue](https://github.com/boji1334/boji-bot/issues/new)
 
 ## Credits and licensing
 
-Boji Bot builds on [AnyModelBot](https://github.com/modelflare-ai/AnyModelBot) and retains its [MIT license](LICENSE). The group engine is derived from [Orca](https://github.com/stablyai/orca), and the gateway is [Magpie](https://github.com/yetone/magpie). Third-party code, artwork, runtimes and speech models retain their respective licenses. [Third-party notices](THIRD_PARTY_NOTICES_en.md) · [SenseVoiceSmall](ui/voice/v2/NOTICE.txt)
+Boji Bot builds on [AnyModelBot](https://github.com/modelflare-ai/AnyModelBot). Group coordination comes from [Orca](https://github.com/stablyai/orca), and [Magpie](https://github.com/yetone/magpie) routes model requests. The application retains the MIT license. Third-party code, artwork, runtimes and speech models use their respective licenses.
+
+[MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES_en.md) · [SenseVoiceSmall notice](ui/voice/v2/NOTICE.txt)
