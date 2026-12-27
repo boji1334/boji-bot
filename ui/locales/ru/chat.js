@@ -1,10 +1,19 @@
 export default {
+  resultTitle: "Результат задачи",
+  resultMissing: "Этого результата больше нет в текущем чате.",
+  followup: {"queue":"В очереди","steer":"Направить","wait":"Текущий ход не принял указание. Сообщения будут обработаны по очереди."},
   attachments: {
     "add": "Добавить изображения или файлы",
     "preview": "Вложения к отправке",
     "remove": "Удалить {name}",
     "drop": "Перетащите изображения или файлы сюда",
     "uploading": "Загрузка {index}/{total} · {name}",
+    "uploadBatch": "Загрузка вложений · подтверждено {done}/{total}",
+    "uploadConfirming": "Файл передан, ожидается подтверждение",
+    "uploadStalled": "Загрузка приостановлена",
+    "uploadRetrying": "Повторная загрузка · попытка {count}",
+    "uploadEta": "Осталось около {time}",
+    "connectionFailed": "Соединение прервано",
     "count": "До 8 вложений в сообщении",
     "size": "Непустые файлы размером до 10 МБ каждый",
     "total": "Общий размер вложений — до 20 МБ",
@@ -64,7 +73,7 @@ export default {
     latestOutput: "Latest output: {text}",
     waitTool: "Waiting for {tool} to return. New output will appear here.",
     lastStep: "Latest operation: {step} ({state}). Waiting for the next update.",
-    waitModel: "Request submitted. Waiting for a progress update from the model.",
+    waitModel: "Запрос отправлен. Ожидаем ответа модели.",
     noProgress: "No new execution progress for {d}. Status is unconfirmed; this does not prove training is running.",
 
     stopping: "Остановка…",

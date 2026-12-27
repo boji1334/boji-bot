@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import http from "node:http";
-import { WebUploads, UploadError, UPLOAD_LIMITS } from "../src/web/uploads.js";
+import { WebUploads, UploadError, UPLOAD_LIMITS, UPLOAD_CHUNK_BYTES } from "../src/web/uploads.js";
 import { App } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import { attachmentContext } from "../src/core/attachment-text.js";
@@ -67,6 +67,77 @@ describe("bounded attachment staging", () => {
   });
   it("stale handles are rejected even before the periodic sweep", async () => {
     const r=await upload("x"); now+=20000; await expect(uploads.take([r.data.id],"a","ws:1")).rejects.toThrow();
+  });
+});
+
+describe("acknowledged upload ranges and slow transports", () => {
+  let uploads: WebUploads, server: http.Server, origin: string;
+  let now = Date.now();
+  const block = UPLOAD_CHUNK_BYTES, key = () => crypto.randomUUID().replaceAll("-", "");
+  beforeAll(async () => {
+    uploads = new WebUploads(temp(), { idleMs: 240, maxRequestMs: 1800, now: () => now });
+    server = http.createServer((req, res) => { void uploads.receive(req, String(req.headers.bot ?? "a"), String(req.headers.workspace ?? "ws"))
+      .then(r => res.writeHead(201, {"content-type":"application/json"}).end(JSON.stringify(r)))
+      .catch(e => { if (!res.destroyed) res.writeHead(e.status ?? 500).end(JSON.stringify({error:e.message})); }); });
+    await new Promise<void>(r => server.listen(0, "127.0.0.1", r));
+    origin = `http://127.0.0.1:${(server.address() as any).port}`;
+  });
+  afterAll(async () => { uploads.close(); server.closeAllConnections(); await new Promise<void>(r => server.close(() => r())); });
+  async function put(session: string, start: number, total: number, bytes: Buffer, headers: Record<string,string> = {}) {
+    const r = await fetch(origin, { method:"POST", headers: {"x-upload-name":encodeURIComponent("论文.zip"),"x-upload-session":session,"content-range":`bytes ${start}-${start + bytes.length - 1}/${total}`, ...headers}, body:new Uint8Array(bytes) });
+    return {status:r.status, data:await r.json() as any};
+  }
+  const cancel = (session: string) => fetch(origin, {method:"POST",headers:{"x-upload-name":encodeURIComponent("论文.zip"),"x-upload-session":session,"x-upload-cancel":"1"}});
+  it("replays lost intermediate/final ACKs without appending twice, preserving filename and original bytes", async () => {
+    const session=key(), first=Buffer.alloc(block, 18), last=Buffer.from([0,255,8]), total=first.length+last.length;
+    expect((await put(session,block,total,last)).status).toBe(409);
+    const a=await put(session,0,total,first); expect(a.data).toEqual({offset:block,complete:false});
+    expect((await put(session,0,total,first)).data).toEqual(a.data);
+    expect((await put(session,0,total,Buffer.alloc(block,42))).status).toBe(409);
+    expect((await put(session,block,total,last,{bot:"other"})).status).toBe(409);
+    expect((await put(session,block,total,last,{workspace:"other"})).status).toBe(409);
+    expect((await put(session,block,total,last,{"x-upload-name":"different.zip"})).status).toBe(409);
+    const done=await put(session,block,total,last); expect(done.data).toMatchObject({complete:true,offset:total,size:total,name:"论文.zip"});
+    expect((await put(session,block,total,last)).data).toEqual(done.data);
+    const b=await uploads.take([done.data.id],"a","ws"); expect((b.parts[0] as any).data.equals(Buffer.concat([first,last]))).toBe(true); await b.release();
+    expect((await put(session,block,total,last)).status).toBe(409);
+  });
+  it("rejects malformed/oversize ranges and removes cancelled or abandoned partial uploads", async () => {
+    const session=key(), buf=Buffer.alloc(block), total=block+1;
+    expect((await put(session,0,UPLOAD_LIMITS.fileBytes+1,buf)).status).toBe(413);
+    expect((await put(session,0,total,Buffer.alloc(9))).status).toBe(400);
+    expect((await put(session,0,total,buf)).status).toBe(201);
+    expect((await cancel(session)).status).toBe(201); expect(fs.readdirSync(uploads.root)).toEqual([]);
+    expect((await put(session,0,total,buf)).status).toBe(201); now+=16*60_000; await uploads.cleanup();
+    expect(fs.readdirSync(uploads.root)).toEqual([]); expect((await put(session,block,total,Buffer.alloc(1))).status).toBe(409);
+  });
+  it("a broken second request leaves the first acknowledged prefix intact", async () => {
+    const session = key(), total = 2*block+1, zero = Buffer.alloc(block), one = Buffer.alloc(block, 1);
+    expect((await put(session, 0, total, zero)).status).toBe(201);
+    await new Promise<void>(resolve => {
+      const r=http.request(origin,{method:"POST",headers:{"x-upload-session":session,"x-upload-name":encodeURIComponent("论文.zip"),"content-range":`bytes ${block}-${2*block-1}/${total}`,"content-length":block}});
+      r.on("error",()=>resolve()); r.write(one.subarray(0,2000));setTimeout(()=>r.destroy(),35);
+    });
+    await expect.poll(async()=> (await put(session,block,total,one)).status).toBe(201);
+    const last=await put(session,2*block,total,Buffer.from([9])); const batch=await uploads.take([last.data.id],"a","ws");
+    expect((batch.parts[0] as any).data.equals(Buffer.concat([zero,one,Buffer.from([9])]))).toBe(true);await batch.release();
+  });
+  it("admits the existing 10 MiB ceiling exactly without exposing an intermediate file handle", async () => {
+    const session = key(), total = UPLOAD_LIMITS.fileBytes, bytes=Buffer.alloc(block, 67);
+    let id;for(let i=0;i<total;i+=block){const r=await put(session,i,total,bytes);expect(r.status).toBe(201);expect(r.data.offset).toBe(i+block);if(i+block===total)id=r.data.id;else expect(r.data.id).toBeUndefined();}
+    const batch=await uploads.take([id],"a","ws");expect((batch.parts[0] as any).data.length).toBe(total);await batch.release();
+  });
+  it("renews an idle timer on transfer; times out silent senders, releases their files and all four slots", async () => {
+    const wait=(ms:number)=>new Promise<void>(r=>setTimeout(r,ms));
+    const result = new Promise<number>((resolve,reject) => {
+      const req=http.request(origin,{method:"POST", headers:{"content-length":"6"}},res=>{res.resume();resolve(res.statusCode!);});req.on("error",reject);
+      void (async()=>{for(let i=0;i<5;i++){req.write("a");await wait(85);}req.end("z");})();
+    });
+    expect(await result).toBe(201);
+    const silent=()=>new Promise<void>((resolve,reject)=>{ const req=http.request(origin,{method:"POST",headers:{"content-length":"200"}},res=>{res.resume();reject(Error("unexpected status "+res.statusCode));}); req.on("error",()=>resolve());req.write("abc"); });
+    await Promise.all(Array.from({length:4},silent));
+    await expect.poll(()=>fs.readdirSync(uploads.root).filter(f=>f.endsWith(".part")).length).toBe(0);
+    expect((await fetch(origin, {method:"POST",body:"new"})).status).toBe(201);
   });
 });
 

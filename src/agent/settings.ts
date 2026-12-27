@@ -90,7 +90,8 @@ export function normalizeSettings(raw: unknown): BotSettings {
   const slots = Number(r.taskSlots);
   const b = (v: unknown, d: boolean) => (typeof v === "boolean" ? v : d);
   return {
-    permission: r.permission === "ask" || r.permission === "readonly" || r.permission === "full" ? r.permission : "workspace",
+    permission: r.permission === undefined ? DEFAULT_SETTINGS.permission
+      : r.permission === "ask" || r.permission === "readonly" || r.permission === "full" ? r.permission : "workspace",
     memory: {
       enabled: b(m.enabled, DEFAULT_SETTINGS.memory.enabled),
       review: b(m.review, DEFAULT_SETTINGS.memory.review),

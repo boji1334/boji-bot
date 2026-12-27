@@ -50,6 +50,7 @@ function setup(script: (o: TurnObserver) => Promise<{ text: string; files?: stri
     turnsInProgress: new Map(),
     settings: () => DEFAULT_SETTINGS,
     memoryPrefix: () => "",
+    peekSeed: () => "",
     takeSeed: () => "",
     runTurn: async (_bot: string, input: any) => {
       input.observer?.onStart?.();

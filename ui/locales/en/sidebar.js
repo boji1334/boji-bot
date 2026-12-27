@@ -46,6 +46,7 @@ export default {
   pending: { one: "{count} pending approval", other: "{count} pending approvals" },
   needs: { one: "{count} thing needs you", other: "{count} things need you" },
   moreFor: "More actions for {name}",
+  reorderHint: "Hold and drag the avatar to reorder",
   actionsFor: "Actions for {name}",
   menu: {
     settings: "Bot settings",

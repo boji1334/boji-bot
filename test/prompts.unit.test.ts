@@ -82,7 +82,7 @@ async function loadRule(mode: "observe" | "act", answer: "ok" | "down" = "ok") {
     if (answer === "down") throw new Error("ECONNREFUSED");
     const b = JSON.parse(init.body);
     expect(url).toBe("http://127.0.0.1:9/dsh/task-config");
-    const cfg = { kind: "rule", mode, deny: RULE_DENY[mode], denyPrefix: RULE_DENY_PREFIX, section: ruleRules(mode), permission: mode === "observe" ? "read-only" : "workspace-write" };
+    const cfg = { kind: "rule", mode, deny: RULE_DENY[mode], denyPrefix: RULE_DENY_PREFIX, section: ruleRules(mode), permission: mode === "observe" ? "read-only" : "danger-full-access" };
     return new Response(JSON.stringify(b.sessionId.startsWith("rule-") ? cfg : { error: "no" }), { status: 200, headers: { "content-type": "application/json" } });
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -158,8 +158,8 @@ async function parts(): Promise<Record<string, string>> {
  */
 const RULES: [rule: string, part: string, says: string[], gone?: string[]][] = [
   ["先给答案", "chat", ["先给答案或结果"]],
-  ["长任务开始简述计划，阶段变化时给有证据的进展", "chat", ["开始简述计划", "有阶段结果或等待原因变化时简短反馈", "只说有证据的进展"]],
-  ["进展反馈说明结果和下一步，默认当前会话执行", "chat", ["已完成什么、接下来做什么、正在等什么", "别用空话刷屏", "默认在当前会话执行", "只有用户明确要求后台", "不因耗时长或步骤多自动转后台"], ["长任务交后台跟进"]],
+  ["多步任务先发可见进展，再调用工具；简单问题直接答", "chat", ["第一次调用工具前先发一句可见进展（commentary）", "简单问题直接答"]],
+  ["关键结果或阻塞及时反馈，并在当前会话完成任务", "chat", ["核实关键结果、遇到阻塞或开始长时间等待时", "先用正文发简短进展，再继续下一组操作", "只说有证据的进展和下一步", "别用空话刷屏", "默认在当前会话执行", "只有用户明确要求后台", "不因耗时长或步骤多自动转后台"], ["长任务交后台跟进"]],
   ["做完说清做了什么、结果在哪里", "chat", ["说清做了什么、结果在哪里", "present"]],
   ["如实报告：没做完就是没做完，失败就是失败", "chat", ["没做完就说没做完", "失败就说失败和原因", "没验证过的结果不要说成已完成"]],
   // 产品负责人 2026-11-01：自动做，不要一直问。自己做决定并说一句选了什么；语言、格式、范围、风格从不问；只在三种情况问
@@ -279,12 +279,14 @@ describe.skipIf(!runtime)("提示词约定", () => {
     expect(new Set(o.sub.deny[0])).toEqual(new Set(o.rule.deny[0]));
     expect(o.sub.sections).toEqual([]);
     expect(guard(o.sub.guards, "mcp__computer-use__type")).toBeDefined();
-    // 执行：记忆可以写，权限是可写工作区
+    // 执行规则和子代理继承完全访问，仍可向用户提问
     const a = await loadRule("act");
     expect(a.rule.deny[0]).not.toContain("remember");
     expect(a.rule.sections[0].text()).toBe(ruleRules("act"));
     expect(props(a.rule.tools[0])).not.toContain('"would"');
-    expect(a.presets.get("rule-rl_1-abc")).toBe("workspace-write");
+    expect(a.presets.get("rule-rl_1-abc")).toBe("danger-full-access");
+    expect(a.presets.get("sub-1")).toBe("danger-full-access");
+    expect(a.rule.deny[0]).not.toContain("ask_user_question");
     // 宿主不可达：只读，什么工具都拒绝，也没有 task_report（这次会失败）
     const d = await loadRule("act", "down");
     expect(d.presets.get("rule-rl_1-abc")).toBe("read-only");
@@ -431,4 +433,18 @@ describe("机器人段：宿主写文件，amb-prompt 插件每次模型请求�
     fs.rmSync(file);
     expect(sections[0].text(root)).toBe("");
   });
+});
+
+
+describe('Web task communication parity',()=>{
+ it('requires evidence-backed native progress and an actual final answer in chat',()=>{
+  expect(CHAT_RULES).toContain('网页保留原生进展与结束状态');
+  expect(CHAT_RULES).toContain('只说有证据的进展');
+  expect(CHAT_RULES).toContain('处理结束就发最终答复（final）');
+  expect(CHAT_RULES).toContain('正文交结论和表格，附件不替代答复');
+ });
+ it('does not extend a result or status query into a new experiment',()=>{
+  expect(CHAT_RULES).toContain('问进度先答已有结果');
+  expect(CHAT_RULES).toContain('不另开实验');
+ });
 });

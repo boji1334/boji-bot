@@ -12,6 +12,8 @@ services:
     environment:
       TZ: Asia/Shanghai
       AMB_AGENT_ENGINE: ${AMB_AGENT_ENGINE:-codex}
+      AMB_GPU_MONITOR: ${AMB_GPU_MONITOR:-0}
+      AMB_WEB_PUSH_SUBJECT: ${AMB_WEB_PUSH_SUBJECT:-}
     cpus: 1.5
     mem_limit: 1536m
     mem_reservation: 256m

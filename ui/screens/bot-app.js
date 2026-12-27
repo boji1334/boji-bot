@@ -1,3 +1,4 @@
+import {RuntimeUpdate} from '../components/runtime-update.js';
 // 专属界面容器：主区是 Bot 的界面（沙箱 iframe），底部一行输入框，最新回复显示在输入框上方；
 // 完整对话和 Bot 信息在右边一列。还没有实例时界面显示示例数据：不创建实例、不装技能、不起进程，第一次发消息才创建。
 import { useEffect, useRef, useState } from "preact/hooks";
@@ -10,6 +11,7 @@ import { markCatalogSeen, tr } from "../lib/catalog.js";
 import { guide, markSeen } from "../lib/guide.js";
 import { confirmSheet, toast } from "../lib/store.js";
 import { t, useLang } from "../lib/i18n.js";
+import { HostMemory } from "../components/host-memory.js";
 
 const errorText = (e) => {
   const key = `botapp.errors.${e?.data?.code || "catalog_failed"}`;
@@ -29,7 +31,7 @@ function BotInfo({ entry, lang, onSettings }) {
   </div>`;
 }
 
-export function BotAppScreen({ catalogId, bot, onInstalled, onBotUpdated, onOpenBotSettings, onOpenSettings, chatProps }) {
+export function BotAppScreen({ catalogId, bot, onInstalled, onBotUpdated, onOpenBotSettings, onOpenSettings, chatProps, hostMemory }) {
   const lang = useLang();
   const [entry, setEntry] = useState(null);
   const [base, setBase] = useState("");
@@ -275,7 +277,9 @@ export function BotAppScreen({ catalogId, bot, onInstalled, onBotUpdated, onOpen
         ${!bot && entry && html`<span class="botapp-sample">${t("botapp.app.sample")}</span>`}
         <span class="grow"></span>
         ${bot && html`<${IconButton} icon="chat" iconSize="md" label=${t("botapp.app.conversation")} on=${side === "chat"} onClick=${() => setSide((s) => (s === "chat" ? null : "chat"))} />`}
+        <${IconButton} icon="compose" iconSize="md" label=${t("chat.newConvCmd")} disabled=${busy} onClick=${() => void send("/new")} />
         <${IconButton} icon="info" iconSize="md" label=${t("botapp.app.info")} on=${side === "info"} onClick=${() => setSide((s) => (s === "info" ? null : "info"))} />
+        <${RuntimeUpdate}/><${HostMemory} sample=${hostMemory} />
       </header>
       ${removed && html`<${Notice} tone="amber">${t(removed.security ? "botapp.app.removedSecurity" : "botapp.app.removed")}<//>`}
       ${uiFailed && !removed && html`<${Notice} tone="amber">${t("botapp.app.uiFailed")}<//>`}

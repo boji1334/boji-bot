@@ -716,7 +716,7 @@ describe("amb-media 插件与 bridge", () => {
 
   it("直接生成（换了模型、代理还传着旧的 confirm 也不问）；花费高、设成每次都问时先问；换模型后按新文档重写的那一次免确认", async () => {
     const store = new Store(":memory:");
-    store.createBot({ id: "b1", name: "b1" });
+    store.createBot({ id: "b1", name: "b1", settings: normalizeSettings({ permission: "full" }) });
     const M1 = { id: "m1", kind: "image", price: "$0.03/张" };
     const M2 = { id: "m2", kind: "image", price: "" };
     const ran: string[] = [];
@@ -735,7 +735,7 @@ describe("amb-media 插件与 bridge", () => {
     } as unknown as MediaService;
     const mgr = new AgentManager({ store, dataDir: fs.mkdtempSync(path.join(os.tmpdir(), "amb-mgr-")), runtimeDir: undefined, upstream: () => ({ baseUrl: "", apiKey: "" }), enabled: false, media });
     // 模拟机器人 b1 在会话 c1 里有回合进行中
-    (mgr as any).hosts.set("b1", {});
+    (mgr as any).hosts.set("b1", { resolveSessionId: (id: string) => id });
     (mgr as any).activeConvs.set("b1", new Set(["c1"]));
     await mgr.bridge.start();
     const call = (args: Record<string, unknown>) =>
@@ -765,6 +765,10 @@ describe("amb-media 插件与 bridge", () => {
       expect(await call({ prompt: "猫", confirm: true })).toEqual({ text: "done m1" });
       expect(mgr.approvals.pending("c1", "question")).toEqual([]);
 
+      // Full access skips cost approvals. Exercise the configurable cost policy in workspace mode.
+      expect(await call({ prompt: "猫", body: { n: 30 } })).toEqual({ text: "done m1" });
+      expect(mgr.approvals.pending("c1", "question")).toEqual([]);
+      store.updateBot("b1", { settings: normalizeSettings({ permission: "workspace" }) });
       // 花费超过上限：问，附上预计花费
       let [r, q] = await Promise.all([call({ prompt: "猫", body: { n: 30 } }), answer({ selected: ["取消"] })]);
       expect(q.question).toBe("这次用 m1 生成图片吗？");
@@ -790,10 +794,10 @@ describe("amb-media 插件与 bridge", () => {
       expect(r.text).toMatch(/「换成竖屏的」/);
 
       // 机器人设成每次都问
-      store.updateBot("b1", { settings: normalizeSettings({ media: { confirm: "always" } }) });
+      store.updateBot("b1", { settings: normalizeSettings({ permission: "workspace", media: { confirm: "always" } }) });
       [r] = await Promise.all([call({ prompt: "猫" }), answer({ selected: ["m1"] })]);
       expect(r).toEqual({ text: "done m1" });
-      expect(ran).toEqual(["m1", "m2", "m1", "m2", "m2", "m1", "m1"]);
+      expect(ran).toEqual(["m1", "m2", "m1", "m1", "m2", "m2", "m1", "m1"]);
     } finally {
       await mgr.bridge.stop();
       store.close();

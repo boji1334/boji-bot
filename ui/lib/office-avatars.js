@@ -54,7 +54,7 @@ const MATERIAL_COLORS = {
   marketing: "#d9367a", cooking: "#9e663c", translate: "#883352",
 };
 const MATERIALS = Object.fromEntries(Object.keys(ACCENTS).map(key => {
-  // Boji keeps the same hand and neck color in the alternate portrait style.
+  // Boji's hands/neck match the peach skin in boji.png, never the gold crown.
   const color = MATERIAL_COLORS[key];
   return [key, Object.freeze({ kind: key === "boji" ? "skin" : "shell", color, shade: shade(color, -0.15) })];
 }));

@@ -414,6 +414,30 @@ describe("TaskService（假宿主）", () => {
     expect(runs(t.id).at(-1)).toEqual(["answer", "running", ""]);
   });
 
+  it("工作区前缀不影响提问去重，重启合并旧重复项，回答只唤醒一次", async () => {
+    approvals.scopeDetail = () => "[Bot 服务器 · 默认工作区 · /workspace]\n";
+    const t = start();
+    await flush();
+    await ask(t.sessionId);
+    const pending = approvals.pendingForTask(t.id);
+    expect(pending).toHaveLength(1);
+    const [original] = pending;
+    expect(original.detail).toContain("[Bot 服务器");
+    expect(asks()).toHaveLength(1);
+    svc.stop();
+    // Older hosts recorded the same question both on report and on turn completion.
+    approvals.create({ ...original, detail: "报告用中文还是英文？", ttlMs: 0 });
+    expect(approvals.pendingForTask(t.id)).toHaveLength(2);
+    svc = make();
+    svc.start();
+    const remaining = approvals.pendingForTask(t.id);
+    expect(remaining.map((r) => r.id)).toEqual([original.id]);
+    expect(approvals.answerText(original.id, "中文", "web")).toBe(true);
+    await flush();
+    expect(approvals.pendingForTask(t.id)).toHaveLength(0);
+    expect(runs(t.id)).toEqual([["launch", "ended", "needs_you"], ["answer", "running", ""]]);
+  });
+
   it("这一轮以 needs_you 结束、提问还没建就重启了：启动时补问一次", async () => {
     const t = start();
     await flush();
@@ -455,6 +479,7 @@ describe("TaskService（假宿主）", () => {
     // 名额：1 个，被等批准的 run 让出来了，第二个任务能开始
     const u = start("U");
     await flush();
+    expect(svc.backgroundCounts()).toMatchObject({ background: { b: 1 }, backgroundWaiting: { b: 1 }, backgroundQueued: {} });
     expect(runs(u.id)).toEqual([["launch", "running", ""]]);
     expect(reply("y")).toEqual({ handled: true, ack: `✅ 已批准 ${a.code}（仅本次）` });
     expect(store.getApproval(a.id)!.status).toBe("allowed");
@@ -554,6 +579,33 @@ describe("TaskService（假宿主）", () => {
     expect(store.getTask(t.id)!.endReason).toBe("");expect(svc.background()).toEqual({});
   });
 
+  it("超过 500 轮时，实时进度、连续崩溃上限和重启补交都以最新运行记录为准", async () => {
+    const t = start();
+    await flush();
+    const active = store.latestRun(t.id)!;
+    for (let i = 0; i < 500; i++) {
+      const run = store.insertRun({ id: "old-" + i, taskId: t.id, botId: "b", sessionId: t.sessionId, cause: "continue", queuedAt: active.queuedAt - 1 });
+      store.updateRun(run.id, { state: "ended", outcome: "done", delivery: "sent:dropped" });
+    }
+    svc.onEvent("b", t.sessionId, ev(t.sessionId, "tool/call", { callId: "step1", name: "bash", arguments: "{}" }));
+    expect(store.getRun(active.id)!.activity).toBe("");
+    expect(svc.runHistory(t.id).at(-1)).toMatchObject({ id: active.id, state: "running", steps: 1 });
+    for (let i = 0; i < 4; i++) {
+      svc.onChildExit("b");
+      await flush();
+    }
+    const last = store.latestRun(t.id)!;
+    expect(last.outcome).toBe("failed");
+    expect(svc.get(t.id)?.runs).toBe(504);
+    expect(store.taskDeliveries(t.id)).toEqual([last.delivery]);
+    svc.stop();
+    store.updateRun(last.id, { delivery: "" });
+    svc = make();
+    svc.start();
+    expect(store.getRun(last.id)?.delivery).toBe(last.delivery);
+    expect(store.taskRunsToRecover(false)).toEqual([]);
+  });
+
   it("实际认证障碍直接说明原因，不反复请求",async()=>{
     const t=start();await flush();const n=host.prompts.length;
     await turn(t.sessionId,undefined,{kind:"error",error:{message:"invalid_api_key: HTTP 401"}});
@@ -619,6 +671,14 @@ describe("TaskService（假宿主）", () => {
     start("B");
     await flush();
     expect(host.prompts).toHaveLength(1);
+    svc.setPaused("b", true, "web");
+    host.settingsValue = normalizeSettings({ taskSlots: 2 });
+    svc.pump();
+    expect(svc.backgroundCounts()).toMatchObject({ background: { b: 1 }, backgroundQueued: { b: 1 } });
+    svc.setPaused("b", false, "web");
+    await flush();
+    expect(host.prompts).toHaveLength(2);
+    expect(svc.backgroundCounts()).toMatchObject({ background: { b: 2 }, backgroundQueued: {} });
   });
 
   it("追加：在跑一轮就并进去（插话，id 就是输入 id）；会话空着就马上交；已完成的在同一任务里开新 run（人的唤醒）", async () => {

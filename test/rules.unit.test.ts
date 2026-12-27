@@ -436,7 +436,7 @@ describe("规则（假宿主、假时钟）", () => {
     expect(svc.ruleAttention()).toEqual([]);
     await go(at("2026-11-05T08:00"));
     expect(host.prompts.at(-1)!.text).toContain("[这次]\n执行：message 会发给用户。");
-    expect(svc.sessionConfig({ sessionId: host.prompts.at(-1)!.sessionId })).toMatchObject({ mode: "act", permission: "workspace-write", deny: RULE_DENY.act });
+    expect(svc.sessionConfig({ sessionId: host.prompts.at(-1)!.sessionId })).toMatchObject({ mode: "act", permission: "workspace-write", deny: RULE_DENY.act, denyPrefix: ["mcp__computer-use__"] });
     await turn(report("done", "X 降到 199 了"));
     const run = runsOf(rule.id).at(-1)!;
     expect(pushes().map((r) => [r.id, r.purpose, r.subject, r.body.text, r.ref])).toEqual([[`rule:${rule.id}:${run.id}`, "rule", "看 X 价格", "X 降价了：现在 ¥199（昨天 ¥259）。", `rule:${rule.id}`]]);
@@ -553,11 +553,20 @@ describe("规则（假宿主、假时钟）", () => {
     expect(svc.keepObserving("rl_nope")).toBe(false);
   });
 
-  it("完全权限的机器人：执行时最多可写工作区；只读的机器人：执行也只读", async () => {
+  it("执行规则继承完全访问、工作区和只读设置", async () => {
     await create();
     host.settingsValue = { ...host.settingsValue, permission: "full" };
     await go(at("2026-11-02T08:00"));
-    expect(svc.sessionConfig({ sessionId: host.prompts.at(-1)!.sessionId }).permission).toBe("workspace-write");
+    const sessionId = host.prompts.at(-1)!.sessionId;
+    const policy = svc.nativeSessionConfig({ botId: "b", sessionId });
+    expect(policy.permission).toBe("danger-full-access");
+    expect(policy.deny).not.toContain("ask_user_question");
+    expect(policy.deny).toContain("rule_create");
+    expect(svc.nativeSessionConfig({ botId: "another", sessionId }).error).toBeDefined();
+    for (const permission of ["workspace", "ask"] as const) {
+      host.settingsValue.permission = permission;
+      expect(svc.sessionConfig({ sessionId })).toMatchObject({ permission: "workspace-write", deny: RULE_DENY.act });
+    }
     await turn(report("done"));
     host.settingsValue = { ...host.settingsValue, permission: "readonly" };
     await go(at("2026-11-03T08:00"));
@@ -753,12 +762,17 @@ describe("规则（假宿主、假时钟）", () => {
     const { rule } = await create();
     await go(at("2026-11-02T08:00"));
     const first = host.prompts.at(-1)!;
+    const pending = approvals.create({
+      kind: "approval", botId: "b", conversationId: CONV, sessionId: first.sessionId,
+      tool: "bash", detail: "pwd", reason: "", ruleId: rule.id, runId: runsOf(rule.id)[0].id,
+    });
     svc.stop();
     now = at("2026-11-02T08:10");
     svc = make();
     svc.start();
     await flush();
     const runs = runsOf(rule.id);
+    expect(store.getApproval(pending.id)?.status).toBe("cancelled");
     expect(runs.map((r) => [r.cause, r.outcome || r.state])).toEqual([
       ["schedule", "interrupted"],
       ["recover", "running"],
@@ -795,6 +809,10 @@ describe("规则（假宿主、假时钟）", () => {
     }
     const all = svc.ruleLog(rule.id);
     expect(all).toHaveLength(4);
+    store.updateRun(all[0].id, { activity: "[{},{}]" });
+    store.updateRun(all[1].id, { activity: "invalid" });
+    store.updateRun(all[2].id, { activity: "[{}]", outcome: "skipped" });
+    expect(svc.ruleLog(rule.id).slice(0, 3).map(r => r.steps)).toEqual([2, 0, 0]);
     expect(all.map((r) => r.at)).toEqual([...all.map((r) => r.at)].sort((a, b) => b - a));
     const page = svc.ruleLog(rule.id, { before: all[1].at, limit: 10 });
     expect(page.map((r) => r.id)).toEqual(all.slice(2).map((r) => r.id));

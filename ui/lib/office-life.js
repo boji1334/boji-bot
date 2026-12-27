@@ -1,5 +1,9 @@
 // Pure, deterministic room behavior. No network, timers, model calls or physics.
-export const BREAK_ACTIVITIES = ["browse", "read", "tea", "nap", "billiards", "relax"];
+export const BREAK_ACTIVITIES = ["browse", "read", "tea", "nap", "billiards", "relax", "pingpong", "badminton"];
+export function activityFloor(state) {
+  return state === 'idle' || state === 'offline' ? 1 : 0;
+}
+
 export const hashBot = id => [...id].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7);
 export function chooseRestSpot(spots, id, current = -1, preferred, excluded = []) {
   const owned = spots.findIndex(s => s.taken === id);
@@ -15,7 +19,7 @@ export function chooseRestSpot(spots, id, current = -1, preferred, excluded = []
   return spots.findIndex(s => !s.taken && allowed(s));
 }
 export function breakDuration(id, activity) {
-  return ({browse: 12, read: 29, tea: 23, nap: 36, billiards: 40, relax: 20}[activity] || 20) + hashBot(id + activity) % 8;
+  return ({browse: 12, read: 29, tea: 23, nap: 36, billiards: 40, relax: 20, pingpong: 34, badminton: 38}[activity] || 20) + hashBot(id + activity) % 8;
 }
 // Cooldown is per bot and measured in active visual time, independent of shot paths.
 export const billiardsCooldown = id => 240 + hashBot(id) % 61;

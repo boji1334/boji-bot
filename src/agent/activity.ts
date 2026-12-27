@@ -4,8 +4,8 @@
  */
 import { summarizeCall } from "./host.js";
 import { t as tr } from "../i18n/index.js";
-import { localProxyFailureHint } from "../network-error.js";
-import { redactText } from "../log.js";
+import { modelNetworkFailureHint } from "../network-error.js";
+import { redactText, redactValue } from "../log.js";
 
 export interface ActivityStep {
   /** 同一步的更新沿用同一个 id（工具调用 id、m<回合>.<步>…） */
@@ -34,7 +34,11 @@ export interface ActivityStep {
 
 const MAX_STEPS = 120;
 const MAX_INPUT = 1000;
+const MAX_COMMAND = 4000;
 const MAX_OUTPUT = 2000;
+const COMMAND_TOOL = /^(bash|shell|shell_command|pwsh|powershell|exec_command|commandExecution|terminal|exec)$/i;
+const COMMAND_RUNNER = /\bnode(?:\.exe)?['"]\s+['"][^'"]*[\\/]codex-command\.mjs(?=['"\s…]|$)/;
+const RUNNER_PAYLOAD = /\.mjs['"]?\s+['"]([A-Za-z0-9_+/=-]+)['"]['"]?\s*$/;
 
 const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 const oneLine = (s: string, n = 140) => clip(s.replace(/\s+/g, " ").trim(), n);
@@ -66,6 +70,39 @@ function prettyArgs(args: string): string {
   } catch {
     return args;
   }
+}
+
+function commandDetails(args: string): Pick<ActivityStep, "input" | "summary"> | undefined {
+  try {
+    const parsed = JSON.parse(args);
+    const key = typeof parsed?.command === "string" ? "command" : "cmd";
+    let command = parsed?.[key];
+    if (typeof command !== "string") return;
+    if (COMMAND_RUNNER.test(command)) {
+      const payload = RUNNER_PAYLOAD.exec(command)?.[1];
+      if (!payload) return;
+      command = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")).command;
+      if (typeof command !== "string") return;
+    }
+    const safe = redactText(command);
+    const excerpt = clip(safe, MAX_COMMAND);
+    const input = JSON.stringify(redactValue({ ...parsed, [key]: excerpt }), null, 2);
+    return {
+      summary: oneLine(safe, 240) || undefined,
+      input: input.length <= MAX_COMMAND ? input : excerpt,
+    };
+  } catch {
+    return;
+  }
+}
+
+/** Older records may contain the original launcher, with its payload still intact. */
+export function presentStoredActivity(value: unknown): unknown {
+  const step = value as ActivityStep | undefined;
+  if (step?.kind !== "tool" || !COMMAND_TOOL.test(step.title) ||
+    !COMMAND_RUNNER.test(step.input ?? "") && !COMMAND_RUNNER.test(step.summary ?? "")) return value;
+  const details = commandDetails(step.input ?? "");
+  return { ...step, input: details?.input, summary: details?.summary };
 }
 
 export class ActivityLog {
@@ -157,13 +194,14 @@ export class ActivityLog {
       case "tool/call": {
         const name = String(data.name ?? "tool");
         const args = String(data.arguments ?? "");
-        const sum = summarizeCall(name, args);
+        const command = COMMAND_TOOL.test(name) ? commandDetails(args) : undefined;
+        const sum = command ? name : summarizeCall(name, args);
         this.put({
           id: String(data.callId),
           kind: "tool",
           title: name,
-          summary: sum === name ? undefined : sum.slice(name.length + 2),
-          input: clip(prettyArgs(args), MAX_INPUT),
+          summary: command?.summary ?? (sum === name ? undefined : redactText(sum.slice(name.length + 2))),
+          input: command?.input ?? clip(redactText(prettyArgs(args)), MAX_INPUT),
           status: "running",
           at: time,
         });
@@ -206,14 +244,17 @@ export class ActivityLog {
       case "llm/retry": {
         const f = data.failure ?? {};
         const why = String(f.message ?? f.code ?? tr("activity.requestFailed"));
-        const proxyHint = localProxyFailureHint(why);
-        const of = data.maxRetries ? `${data.retry}/${data.maxRetries}` : String(data.retry ?? "");
+        // Native retries put the counter in message and the network cause in additionalDetails.
+        const details = typeof f.additionalDetails === "string" ? [why, f.additionalDetails].join("\n") : why;
+        const hint = modelNetworkFailureHint(details);
+        const reason = hint || redactText(why);
+        const of = Number.isFinite(data.maxRetries) && data.maxRetries >= data.retry ? `${data.retry}/${data.maxRetries}` : String(data.retry ?? "");
         this.put({
           id: `r${data.retryId ?? data.turn}.${data.retry}`,
           kind: "retry",
           title: tr("activity.retryTitle"),
-          summary: oneLine(tr("activity.retrySummary", { n: of, s: Math.round((Number(data.delayMs) || 0) / 1000), why: proxyHint || why })),
-          ...(proxyHint ? { output: clip(redactText(why), MAX_OUTPUT) } : {}),
+          summary: oneLine(Number.isFinite(data.delayMs) ? tr("activity.retrySummary", { n: of, s: Math.round(data.delayMs / 1000), why: reason }) : [of ? "#" + of : "", reason].filter(Boolean).join(" · ")),
+          ...(hint ? { output: clip(redactText(details), MAX_OUTPUT) } : {}),
           status: "error",
           at: time,
         });
@@ -264,9 +305,9 @@ export class ActivityLog {
           // 还挂着的步骤（模型请求、工具）跟着这个错误结束
           for (const s of this.steps) if (s.status === "running") this.put({ ...s, status: "error", cut: true, ms: Math.max(0, time - s.at) });
           const error = String(r.error?.message ?? "unknown error");
-          const proxyHint = localProxyFailureHint(error);
-          this.put({ id: `e${data.turn}`, kind: "error", title: tr("activity.turnError"), summary: oneLine(proxyHint || error, 300),
-            ...(proxyHint ? { output: clip(redactText(error), MAX_OUTPUT) } : {}), status: "error", at: time });
+          const hint = modelNetworkFailureHint(error);
+          this.put({ id: `e${data.turn}`, kind: "error", title: tr("activity.turnError"), summary: oneLine(hint || redactText(error), 300),
+            ...(hint ? { output: clip(redactText(error), MAX_OUTPUT) } : {}), status: "error", at: time });
         }
         return true;
       }

@@ -63,6 +63,7 @@ export const BOT_HEADER = "x-amb-bot";
 export class AgentBridge {
   readonly token = crypto.randomBytes(24).toString("base64url");
   private server: http.Server | undefined;
+  private starting?: Promise<void>;
   port = 0;
   private seq = 0;
   private proxyListeners = new Set<(e: ProxyEvent) => void>();
@@ -108,8 +109,9 @@ export class AgentBridge {
   }
 
   async start(): Promise<void> {
+    if (this.starting) return this.starting;
     if (this.server) return;
-    this.server = http.createServer((req, res) => {
+    const server = http.createServer((req, res) => {
       if (!this.authorized(req)) {
         res.writeHead(401).end();
         return;
@@ -122,15 +124,30 @@ export class AgentBridge {
         res.end(JSON.stringify({ error: { message: (e as Error).message } }));
       });
     });
-    this.server.requestTimeout = 0;
-    this.server.headersTimeout = 60_000;
-    await new Promise<void>((r) => this.server!.listen(0, "127.0.0.1", () => r()));
-    this.port = (this.server.address() as AddressInfo).port;
+    server.requestTimeout = 0;
+    server.headersTimeout = 60_000;
+    // Concurrently restored workers must all see the assigned port.
+    this.starting = new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => {
+        server.off("error", reject);
+        this.port = (server.address() as AddressInfo).port;
+        this.server = server;
+        resolve();
+      });
+    });
+    try {
+      await this.starting;
+    } finally {
+      this.starting = undefined;
+    }
   }
 
   async stop(): Promise<void> {
+    if (this.starting) await this.starting.catch(() => undefined);
     const s = this.server;
     this.server = undefined;
+    this.port = 0;
     if (!s) return;
     s.closeAllConnections?.();
     await new Promise<void>((r) => s.close(() => r()));

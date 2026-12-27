@@ -8,6 +8,7 @@
 @import url("tokens/semantic.css") layer(tokens);
 @import url("tokens/motion.css") layer(tokens);
 @import url("tokens/office.css") layer(tokens);
+@import url("tokens/workspace.css") layer(tokens);
 
 @import url("base/reset.css") layer(base);
 @import url("base/motion.css") layer(base);

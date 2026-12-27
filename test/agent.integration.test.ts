@@ -394,6 +394,8 @@ describe.skipIf(!runtime || !hasBwrap || process.platform !== "linux")("agent ho
     });
     await app.start();
     base = app.web!.url.replace(/\/+$/, "");
+    expect(app.agent.settings("default").permission).toBe("workspace");
+    await setPermission("workspace");
   }, 60_000);
 
   afterAll(async () => {
@@ -405,8 +407,8 @@ describe.skipIf(!runtime || !hasBwrap || process.platform !== "linux")("agent ho
     fs.rmSync(outside, { recursive: true, force: true });
   });
 
-  const chat = async (text: string) => {
-    const r = await fetch(`${base}/amb/api/bots/default/chat`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text }) });
+  const chat = async (text: string, delivery?: "steer") => {
+    const r = await fetch(`${base}/amb/api/bots/default/chat`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text, delivery }) });
     expect(r.status).toBe(200);
     return (await r.json()) as { reply: string; progress?: string[]; prompts: any[]; files?: string[] };
   };
@@ -533,23 +535,25 @@ describe.skipIf(!runtime || !hasBwrap || process.platform !== "linux")("agent ho
     await subagentSettled("default:weixin:sub-ask");
   }, 120_000);
 
-  it("escalation waits for approval; approve via API allows once", async () => {
+  it("escalation waits for approval; approve via API allows once", async ({ onTestFinished }) => {
+    autoApproveFixtureOperations = false;
+    onTestFinished(() => { autoApproveFixtureOperations = true; });
+    const ws = app.workspaces.active("default");
+    const detail = `[${ws.device.name} · ${ws.name} · ${ws.root}]\necho escalated-$((40+2))`;
     const pending = chat("ESCALATE now");
-    let row: any;
-    for (let i = 0; i < 300 && !row; i++) {
-      await new Promise((r) => setTimeout(r, 100));
-      const l = (await (await fetch(`${base}/amb/api/approvals?status=pending`)).json()) as any;
-      row = l.approvals[0];
+    const prompts: string[] = [];
+    // 对复合命令的一次同意不包含请求的沙箱提权。
+    for (const reason of [/compound, interpolated or redirected command/, /danger-full-access/]) {
+      const row = await pendingApproval();
+      expect(row).toMatchObject({ tool: "bash", detail, code: expect.stringMatching(/^\d{4}$/), reason: expect.stringMatching(reason) });
+      prompts.push(`需批准: bash \`${detail}\` — 回复 y ${row.code} / n ${row.code}`);
+      const ok = await fetch(`${base}/amb/api/approvals/${row.id}/approve`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+      expect(ok.status).toBe(200);
+      expect(app.store.getApproval(row.id)?.status).toBe("allowed");
     }
-    expect(row).toBeTruthy();
-    expect(row.code).toMatch(/^\d{4}$/);
-    expect(row.tool).toBe("bash");
-    expect(row.detail).toContain("echo escalated");
-    const ok = await fetch(`${base}/amb/api/approvals/${row.id}/approve`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
-    expect(ok.status).toBe(200);
     const r = await pending;
     expect(r.reply).toContain("escalated-42");
-    expect(r.prompts[0]?.prompt).toMatch(new RegExp(`需批准: bash \`echo escalated-\\$\\(\\(40\\+2\\)\\)\` — 回复 y ${row.code} / n ${row.code}`));
+    expect(r.prompts.map(p => p.prompt)).toEqual(prompts);
   }, 120_000);
 
   it("deny via chat reply 'n CODE' rejects", async () => {
@@ -755,8 +759,10 @@ describe.skipIf(!runtime || !hasBwrap || process.platform !== "linux")("agent ho
     await waitFor(async () => !!(d = await api("/bots/default/chat")).live?.[0]?.steps?.length);
     expect(d.live[0]).toMatchObject({ userText: "HANG 网页里的这条", stopping: false });
     expect(d.live[0].steps.at(-1)).toMatchObject({ kind: "model", title: "mock-agent", status: "running" });
-    // 代理路径回合结束才存用户消息：进行中时由 live 显示
-    expect(d.messages.map((m: any) => m.content)).not.toContain("HANG 网页里的这条");
+    // 用户输入先落库，实时快照用同一个消息 ID，重连时只显示一次。
+    const inputs = d.messages.filter((m: any) => m.content === "HANG 网页里的这条");
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0]).toMatchObject({ role: "user", id: d.live[0].userMessageId });
     expect((await api("/agent")).busy).toEqual(["default"]);
     // 切走：断开发消息的请求，回合照常进行
     s.abort();
@@ -766,7 +772,7 @@ describe.skipIf(!runtime || !hasBwrap || process.platform !== "linux")("agent ho
     const a = stream("/bots/default/chat/live");
     await waitFor(() => a.events.length > 0);
     expect(a.events[0][0]).toBe("snapshot");
-    expect(a.events[0][1]).toMatchObject({ id: d.live[0].id, userText: "HANG 网页里的这条", startedAt: d.live[0].startedAt });
+    expect(a.events[0][1]).toMatchObject({ id: d.live[0].id, userMessageId: inputs[0].id, userText: "HANG 网页里的这条", startedAt: d.live[0].startedAt });
     expect(a.events[0][1].steps.length).toBeGreaterThan(0);
     const t0 = Date.now();
     expect(await stopWeb()).toEqual({ stopped: true });
@@ -1303,7 +1309,7 @@ describe.skipIf(!runtime || !hasBwrap || process.platform !== "linux")("agent ho
     const first = chat("STEERME please");
     await waitFor(() => toolRunning(conv));
     const before = calls.length;
-    const second = chat("STEERTEXT extra-xyz");
+    const second = chat("STEERTEXT extra-xyz", "steer");
     // 网页的 live 登记里两条都在：第二条并进了第一条，没有自己的回复
     let d: any;
     await waitFor(async () => (d = await api("/bots/default/chat")).live?.length === 2 && d.live[1].steered);
@@ -1500,6 +1506,8 @@ describe.skipIf(!runtime || !hasBwrap || process.platform !== "linux")("agent ho
     const outboxRows = (user: string) => app.store.listOutbox({ botId: "default", limit: 500 }).filter((r) => r.peerId === user).reverse();
 
     beforeAll(async () => {
+      // 微信回执用默认权限，避免继承上一个删除审批场景的工作区模式。
+      await setPermission("full");
       ilink = await mockIlink();
       // 已经扫码登录：扫码的是 OWNER；渠道连到 mock iLink
       app.store.saveWeixinAccount({ botId: "default", botToken: "tok", ilinkBotId: "bot@im.bot", baseUrl: ilink.url, ownerUserId: OWNER });

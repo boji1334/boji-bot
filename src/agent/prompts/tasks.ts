@@ -66,7 +66,7 @@ export function attachmentsOf(text: string): string[] {
  */
 export function recoveryNote(jobs: string[]): string {
   const list = jobs.length ? jobs.join("; ") : "none";
-  return `The app restarted while you were working on this task. Your last step may not have finished, and these background jobs were stopped: ${list}. Before repeating any outside action (sending, posting, paying, deleting, or calling an API that changes something), read \`.task/journal.md\`, check your folder and check the outside system. Then continue and report with task_report.`;
+  return `The app restarted while you were working on this task. Your last step may not have finished, and these background jobs were stopped: ${list}. Before repeating any outside action (sending, posting, paying, deleting, or calling an API that changes something), read \`.task/journal.md\`, check your folder and check the outside system. Verify existing job IDs, queue and receipts first. Never resubmit while connectivity or status is uncertain. Then continue and report with task_report.`;
 }
 
 /**
@@ -84,7 +84,7 @@ export const NUDGE = "Report this task's state with task_report now: state done 
 
 /** 上一轮出错（模型请求失败等）：过一会儿接着做 */
 export function retryNote(error: string): string {
-  return `Your previous step failed with an error: ${clip(error.replace(/\s+/g, " "), 300)}. Continue the task from where you were, and report with task_report when it is done.`;
+  return `Your previous step failed with an error: ${clip(error.replace(/\s+/g, " "), 300)}. Verify the original job and its receipt before retrying an external action. Continue the task from where you were, and report with task_report when it is done.`;
 }
 
 /** 会话没法恢复、换了新会话：从宿主记下的任务重新交代一遍 */

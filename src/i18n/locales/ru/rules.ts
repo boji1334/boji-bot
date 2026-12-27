@@ -44,6 +44,7 @@ export default {
   needsApproval: "Нужно разрешение: {what}",
   permReadOnly: "Только чтение",
   permWorkspace: "Запись в рабочую папку",
+  permFull: "Полный доступ",
   whyAppOff: "компьютер был выключен",
   whyBusy: "нет свободного слота",
   whyOverlap: "предыдущий запуск ещё выполнялся",

@@ -24,6 +24,10 @@ export interface ModelInfo {
   effort?: boolean;
   /** Explicit gateway-advertised levels; absent means unknown, [] means no adjustable levels. */
   effortLevels?: string[];
+  /** Fast is advertised by this exact provider/model in its Codex catalog. */
+  fastServiceTier?: "priority";
+  /** Native Codex execution mode, independent of the provider's API effort levels. */
+  codexPersistent?: boolean;
   /** 支持的接口（目录的 supported_endpoint_types：openai、openai-response、openai-response-compact、anthropic、gemini…） */
   endpoints?: string[];
   /** 三种性价比（Key 的路由策略）下实际付的比例：分组倍率 × 模型售价倍率（strategyFactors） */

@@ -1,5 +1,5 @@
 /** User-owned OpenAI-compatible connections. Only metadata goes in SQLite; keys stay in the isolated gateway configuration. */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { customFetch } from "./custom-fetch.js";
 import { readResponseBytes, ResponseTooLargeError } from "./http-body.js";
 import { registerSecret } from "./log.js";
@@ -38,6 +38,9 @@ export interface CustomGateway {
 }
 interface KV { getKV(key: string): string | undefined; setKV(key: string, value: string): void }
 const STORE_KEY = "custom.providers.v1";
+const CODEX_CATALOG_VERSION = "0.177.0";
+const FAST_CATALOG_TIMEOUT_MS = 6_000;
+const FAST_CATALOG_MAX_STALE_MS = 24 * 60 * 60_000;
 export const customModel = (id: string) => /^custom-[a-f0-9]{24}\//.test(id);
 export const upstreamCustomModel = (id: string) => customModel(id) ? id.slice(id.indexOf("/") + 1) : id;
 const ids = (value: unknown): string[] => {
@@ -69,9 +72,21 @@ export function discoveredImageModels(rows: unknown[]): string[] {
   }));
 }
 
+function advertisesFast(row: Record<string, unknown>): boolean {
+  const tiers = row.service_tiers ?? row.serviceTiers;
+  const legacy = row.additional_speed_tiers ?? row.additionalSpeedTiers;
+  const fast = (id: unknown) => id === "priority" || id === "fast";
+  return Array.isArray(tiers) && tiers.length > 0
+    ? tiers.some(tier => fast(tier?.id))
+    : Array.isArray(legacy) && legacy.some(fast);
+}
+
 export class CustomProviders {
   private providers: CustomProvider[];
   private saving: Promise<unknown> = Promise.resolve();
+  private readonly fastCatalogs = new WeakMap<CustomProvider, {
+    credentialHash: string; checkedAt: number; models: string[];
+  }>();
   constructor(private kv: KV, private gateway: CustomGateway | undefined, private request: typeof fetch = customFetch) {
     this.providers = JSON.parse(kv.getKV(STORE_KEY) || "[]");
     if (!Array.isArray(this.providers)) throw new Error("自定义服务配置格式错误");
@@ -97,6 +112,53 @@ export class CustomProviders {
     if (!p || !this.gateway?.providerKey(p.id)) return "unavailable";
     const id = upstreamCustomModel(model);
     return p.imageModels.includes(id) ? "image" : p.models.includes(id) ? "chat" : "unavailable";
+  }
+  /** Codex asks for a versioned catalog. An ordinary /models listing can omit the tier. */
+  async fastModels(): Promise<{ models: string[]; incomplete: boolean }> {
+    const version = process.env.AMB_CODEX_BIN?.match(/[\\/]codex-versions[\\/](\d+\.\d+\.\d+)[\\/]/)?.[1] ?? CODEX_CATALOG_VERSION;
+    const results = await Promise.all(this.providers.filter(p => p.models.length).flatMap(p => {
+      const key = this.gateway?.providerKey(p.id);
+      return key ? [this.readFastModels(p, key, version)] : [];
+    }));
+    return {
+      models: results.flatMap(result => result.models),
+      incomplete: results.some(result => result.incomplete),
+    };
+  }
+  private async readFastModels(provider: CustomProvider, key: string, version: string) {
+    const models = await this.requestFastModels(provider, key, version).catch(() => null);
+    if (this.get(provider.id) !== provider || this.gateway?.providerKey(provider.id) !== key) {
+      return { models: [], incomplete: true };
+    }
+    const credentialHash = createHash("sha256").update(key).digest("hex");
+    const now = Date.now();
+    if (models !== null) {
+      this.fastCatalogs.set(provider, { credentialHash, checkedAt: now, models });
+      return { models, incomplete: false };
+    }
+    // A failed refresh leaves the most recent confirmation valid for this connection.
+    const previous = this.fastCatalogs.get(provider);
+    const valid = previous?.credentialHash === credentialHash && now - previous.checkedAt < FAST_CATALOG_MAX_STALE_MS;
+    return { models: valid ? previous.models : [], incomplete: true };
+  }
+  private async requestFastModels(provider: CustomProvider, key: string, version: string): Promise<string[]> {
+    const response = await this.request(provider.baseUrl + "/models?client_version=" + version, {
+      headers: { Authorization: "Bearer " + key, Accept: "application/json" },
+      redirect: "error", signal: AbortSignal.timeout(FAST_CATALOG_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error("Codex model catalog HTTP " + response.status);
+    }
+    const catalog = JSON.parse((await readResponseBytes(response, 2 * 1024 * 1024)).toString("utf8"));
+    const rows = catalog?.data ?? catalog?.models;
+    if (!Array.isArray(rows)) throw new Error("Invalid Codex model catalog");
+    const images = new Set([...provider.imageModels, ...discoveredImageModels(rows)]);
+    const enabled = new Set(provider.models.filter(id => !images.has(id)));
+    return rows.flatMap(row => {
+      const id = row?.id ?? row?.slug;
+      return enabled.has(id) && !defaultImageModels([id]).length && advertisesFast(row) ? [provider.id + "/" + id] : [];
+    });
   }
   mediaConnections() {
     return this.providers.flatMap((p) => {

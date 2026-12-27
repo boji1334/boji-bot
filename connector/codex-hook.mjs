@@ -17,8 +17,12 @@ export async function reviewNativeTool(input, env = process.env) {
     const denied=JSON.parse(env.AMB_BOT_DENY_TOOLS||'[]'), alwaysAsk=JSON.parse(env.AMB_BOT_ASK_TOOLS||'[]').includes(name);
     if(denied.includes(name))return deny('当前机器人未启用此工具。');
     if((policy.deny||[]).includes(name)||(policy.denyPrefix||[]).some(p=>raw.startsWith(p)))return deny('当前规则不允许此操作。');
-    if(policy.kind==='rule'&&policy.permission==='read-only')env={...env,AMB_PERMISSION_PRESET:'readonly'};
-    const effectiveMode=policy.kind==='rule'?(policy.permission==='read-only'?'readonly':mode==='ask'?'ask':'workspace'):mode;
+    let effectiveMode = mode;
+    if (policy.kind === 'rule') {
+      if (policy.mode !== 'act' || policy.permission === 'read-only') effectiveMode = 'readonly';
+      else if (policy.permission === 'workspace-write' && mode === 'full') effectiveMode = 'workspace';
+      else if (!['danger-full-access', 'workspace-write'].includes(policy.permission)) return deny('规则权限无效。');
+    }
     const allow=()=>{
       const hookSpecificOutput={hookEventName:'PreToolUse',permissionDecision:'allow'};
       if(['bash','pwsh','powershell'].includes(name)&&env.AMB_NATIVE_JOB_DIR&&typeof args.command==='string'){

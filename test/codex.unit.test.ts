@@ -4,6 +4,109 @@ import {CodexHarness} from '../src/agent/codex.js';import {ControlChannel} from 
 const roots:string[]=[];afterEach(()=>{for(const r of roots.splice(0))fs.rmSync(r,{recursive:true,force:true});});
 function options(root:string){return {home:root,cwd:root,model:'chosen-model',env:{AMB_BRIDGE_URL:'http://127.0.0.1:1',AMB_BOT_ID:'fixture'},scripts:path.resolve('connector'),runtimeDir:path.resolve('dsh-runtime'),control:new ControlChannel(),permission:'ask',prompt:()=> 'Bot persona',requestApproval:async()=>({approved:false}),remote:{command:process.execPath,args:[path.resolve('test/fixtures/codex-app-server.mjs')],cwd:root,environment:()=>process.env}};}
 describe('native Codex app-server adapter',()=>{
+ it('reports each failed background prompt once, including failures before turn start', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'boji-retry-'));
+  roots.push(root);
+  const h = new CodexHarness(options(root));
+  const task = h.session('task-timeout');
+  const events: any[] = [];
+  h.client.subscribe((event: any) => events.push(event));
+  const ends = () => events.filter(n => n.params.event?.type === 'turn/end');
+  const idle = () => events.filter(n => n.params.status === 'idle');
+  vi.spyOn(h, 'request').mockImplementation(async (method, params) => {
+   if (method === 'thread/start') return {thread: {id: 'native'}};
+   if (method === 'hooks/list') return {data: [{command: 'codex-hook.mjs'}]};
+   if (method === 'turn/start') {
+    const threadId = params.threadId;
+    const turn = {id: 'turn', status: 'failed', error: {message: 'connection timed out'}};
+    (h as any).notification('turn/started', {threadId, turn: {id: turn.id}});
+    (h as any).notification('turn/completed', {threadId, turn});
+    return {turn};
+   }
+   return {};
+  });
+  await h.client.prompt(task.id, 'check progress');
+  await vi.waitFor(() => expect(idle().length).toBeGreaterThan(0));
+  expect(ends()).toHaveLength(1);
+  expect(idle()).toHaveLength(1);
+  expect(ends()[0].params.event.data.reason.error.message).toBe('connection timed out');
+  await h.client.prompt('missing-session', 'check progress');
+  await vi.waitFor(() => expect(idle()).toHaveLength(2));
+  expect(ends()).toHaveLength(2);
+  expect(ends()[1].params.event.data.reason.error.message).toContain('Unknown Codex session');
+ });
+ it('passes the GPU origin to native shells on both start and resume',async()=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'boji-gpu-shell-'));
+  roots.push(root);
+  const o=options(root);
+  const tag='0123456789abcdef0123456789abcdef';
+  const h=new CodexHarness({...o,env:{...o.env,LC_BOJI_GPU:tag}});
+  await h.start();
+  try {
+   const s=h.session(), request=vi.spyOn(h,'request');
+   await s.run('first');
+   await o.control.send('select',{sessionId:s.id,model:'chosen-model',effort:'low'},1000);
+   await s.run('resume');
+   for(const method of ['thread/start','thread/resume']){
+    expect(request).toHaveBeenCalledWith(method,expect.objectContaining({
+     config:expect.objectContaining({'shell_environment_policy.set.LC_BOJI_GPU':tag})
+    }),60000);
+   }
+  } finally {await h.close();}
+ });
+ it('applies Persistent to thread and turn, then restores the previous effort with Fast intact', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'boji-codex-persistent-'));
+  roots.push(root);
+  const o = options(root);
+  const h = new CodexHarness(o);
+  await h.start();
+  try {
+   const s = h.session();
+   const request = vi.spyOn(h, 'request');
+   const model = 'custom-local/gpt-6.3-astra';
+   const events: any[] = [];
+   for (const effort of ['max', 'persistent', 'max']) {
+    await o.control.send('select', { sessionId: s.id, model, effort, serviceTier: 'priority' }, 1000);
+    await s.run(effort, {onNotification: (n: any) => {
+     if (n.method === 'session.event') events.push(n.params.event);
+    }});
+    expect(h.snapshot(s.id).effort).toBe(effort);
+   }
+   expect(events.filter(e => (e.data.callId ?? e.data.message?.toolCallId) === 'sleep-1')).toMatchObject([
+    {type: 'tool/call', data: {name: 'clock.sleep', arguments: '{"duration_ms":900000}'}},
+    {type: 'tool/result', data: {message: {toolCallId: 'sleep-1', isError: false}}},
+   ]);
+   const turns = request.mock.calls.filter(([method]) => method === 'turn/start').map(([, params]) => params);
+   expect(new Set(turns.map(v => v.threadId)).size).toBe(1);
+   expect(turns.map(v => v.effort)).toEqual(['max', 'persistent', 'max']);
+   expect(turns[1]).toMatchObject({ serviceTier: 'priority', collaborationMode: { settings: { reasoning_effort: 'persistent' } } });
+   expect(request).toHaveBeenCalledWith('thread/resume', expect.objectContaining({config: expect.objectContaining({model_reasoning_effort:'persistent'})}), 60000);
+   for (const unavailable of ['unknown', 'downgrade/gpt-6.3-astra']) {
+    await o.control.send('select', { sessionId: s.id, model: unavailable, effort: 'persistent' }, 1000);
+    await expect(s.run('must not run')).rejects.toThrow('Persistent');
+   }
+   expect(request.mock.calls.filter(([method]) => method === 'turn/start')).toHaveLength(3);
+  } finally { await h.close(); }
+ });
+ it('clears Fast on the same native thread while preserving reasoning effort', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'boji-codex-tier-'));
+  roots.push(root);
+  const o = options(root);
+  const h = new CodexHarness(o);
+  await h.start();
+  try {
+   const s = h.session();
+   const request = vi.spyOn(h, 'request');
+   for (const serviceTier of ['priority', 'default']) {
+    await o.control.send('select', { sessionId: s.id, model: 'chosen-model', effort: 'low', serviceTier }, 1000);
+    await s.run(serviceTier);
+   }
+   const [fast, standard] = request.mock.calls.filter(([method]) => method === 'turn/start').map(([, params]) => params);
+   expect(fast).toMatchObject({ serviceTier: 'priority', effort: 'low' });
+   expect(standard).toMatchObject({ threadId: fast.threadId, serviceTier: 'default', effort: 'low' });
+   expect(request).toHaveBeenCalledWith('thread/resume', expect.objectContaining({ threadId: fast.threadId, serviceTier: 'default' }), 60000);
+  } finally { await h.close(); }
+ });
  it('resumes long-lived threads using metadata without replaying their full history',async()=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'boji-large-resume-'));roots.push(root);const h=new CodexHarness(options(root));await h.start();
   try{const s=h.session('long-chat');await s.run('first');const state=(h as any).sessions.get('long-chat');state.loaded=false;const request=vi.spyOn(h,'request');const resumed=await h.resumeSession(s.id);
@@ -26,6 +129,46 @@ describe('native Codex pre-tool approvals',()=>{
 });
 
 describe('native approval result and policy regression',()=>{
+ it.each(['chat','task','rule'])('runs compound and out-of-workspace commands in full %s sessions without a card',async(kind)=>{
+  const {reviewNativeTool}=await import(pathToFileURL(path.resolve('connector/codex-hook.mjs')).href);
+  const env={AMB_PERMISSION_PRESET:'full',AMB_NATIVE_RUNTIME:path.resolve('dsh-runtime'),AMB_WORKSPACE_ROOT:process.cwd(),AMB_BRIDGE_URL:'http://fixture',AMB_BOT_ID:'fixture'};
+  const policy={kind,mode:'act',permission:'danger-full-access'};
+  const fetcher=vi.fn(async()=>({ok:true,json:async()=>policy}));
+  vi.stubGlobal('fetch',fetcher);
+  try {
+    for (const tool_input of [{command:'pwd && echo ok >> journal.md'}, {command:'echo hi',workdir:os.tmpdir()}]) {
+      const result=await reviewNativeTool({session_id:'fixture',tool_name:'Bash',tool_input,cwd:process.cwd()},env);
+      expect(result.hookSpecificOutput.permissionDecision).toBe('allow');
+    }
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher).toHaveBeenCalledWith('http://fixture/dsh/task-config',expect.anything());
+  } finally { vi.unstubAllGlobals(); }
+ });
+ it('accepts only live full-access operations and routes questions to the user',async()=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'boji-full-rule-'));
+  roots.push(root);
+  const ask=vi.fn(async()=>({answer:{answers:[{id:'choice',selected:['B']}]}}));
+  const alias='rule-live';
+  const policy={kind:'rule',sessionId:alias,mode:'act',permission:'danger-full-access'};
+  const h=new CodexHarness({...options(root),permission:'full',sessionPolicy:async()=>policy,requestApproval:ask});
+  h.session(alias);
+  (h as any).sessions.get(alias).permission='full';
+  const request=(method:string,params={})=>(h as any).serverRequest({method,params:{threadId:alias,...params}});
+  try {
+    expect(await request('item/commandExecution/requestApproval')).toEqual({decision:'decline'});
+    (h as any).runs.set(alias,{});
+    expect(await request('item/commandExecution/requestApproval')).toEqual({decision:'accept'});
+    expect(await request('item/fileChange/requestApproval')).toEqual({decision:'accept'});
+    const permissions={network:{enabled:true}};
+    expect(await request('item/permissions/requestApproval',{permissions})).toEqual({permissions,scope:'turn'});
+    policy.mode='observe';
+    expect(await request('item/commandExecution/requestApproval')).toEqual({decision:'decline'});
+    expect(ask).not.toHaveBeenCalled();
+    policy.mode='act';
+    expect(await request('item/tool/requestUserInput',{questions:[{id:'choice'}]})).toEqual({answers:{choice:{answers:['B']}}});
+    expect(ask).toHaveBeenCalledWith(expect.objectContaining({kind:'question'}));
+  } finally { (h as any).runs.clear();await h.close(); }
+ });
  it('accepts the real ApprovalCenter allowed-once response before launching the original command',async()=>{
   const {reviewNativeTool}=await import(pathToFileURL(path.resolve('connector/codex-hook.mjs')).href);
   const input={session_id:'native-fixture',tool_name:'Bash',tool_input:{command:'printf approved > fixture.txt'},cwd:process.cwd()};

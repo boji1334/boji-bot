@@ -41,7 +41,7 @@ describe("日志文件", () => {
     registerSecret("ui-token-1234567890");
     const log = logger("t");
     log.info("open http://127.0.0.1:3600/?token=ui-token-1234567890 now");
-    log.warn("upstream said", { body: JSON.stringify({ error: { message: "bad" }, api_key: ["mf", "live", "abcdef123456"].join("-") }), auth: "Bearer abcdefghijkl", note: "sk-proj-abcdefghijklmnop" });
+    log.warn("upstream said", { body: '{"error":{"message":"bad"},"api_key":"mf-live-abcdef123456"}', auth: "Bearer abcdefghijkl", note: "sk-proj-abcdefghijklmnop" });
     log.info("magpie web http://127.0.0.1:5000/?k=AbCdEfGhIjKlMnOp&x=1");
     closeFileLog();
     const text = fs.readFileSync(path.join(dir, "app.log"), "utf8");
@@ -92,7 +92,7 @@ describe("日志文件", () => {
 describe("测试模型 probeChat", () => {
   let llm: Awaited<ReturnType<typeof mockOpenAI>>;
   beforeAll(async () => {
-    llm = await mockOpenAI({ key: ["probe", "key", "123456"].join("-"), reply: () => "pong" });
+    llm = await mockOpenAI({ key: "probe-key-123456", reply: () => "pong" });
   });
   afterAll(() => llm.close());
 

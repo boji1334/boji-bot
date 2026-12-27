@@ -119,6 +119,7 @@ let raf = 0;
 function applyLook() {
   raf = 0;
   for (const el of document.querySelectorAll(".bot-face")) {
+    if (!(el instanceof HTMLElement || el instanceof SVGElement)) continue;
     const r = el.getBoundingClientRect();
     if (!r.width) continue;
     const dx = px - (r.left + r.width / 2);
@@ -285,6 +286,7 @@ function LegacyBotAvatar({ bot, id, name, char, size = 34, state = "idle", worki
 }
 
 // Persisted avatar ids select the same original identity in the UI and 3D office.
+/** @param {{bot?: object, id?: string, name?: string, char?: string, size?: number | string, state?: string, working?: boolean}} options */
 export function BotAvatar({bot,id,name,char,size=44,state="idle",working=false,...props}) {
   const color=BOT_CHARS[char]?char:charOf(bot||(id||name?{id,name}:null));
   return html`<${BojiBot} identity=${color} size=${size} state=${working&&state==="idle"?"working":state} ...${props} />`;

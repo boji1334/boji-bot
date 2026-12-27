@@ -1,6 +1,6 @@
 /** 代理回合的活动记录：DSH 事件 → 步骤；/status、排队提示、中止消息里的说法。 */
 import { describe, it, expect } from "vitest";
-import { ActivityLog, describeStep, fmtSecs, type ActivityStep } from "../src/agent/activity.js";
+import { ActivityLog, describeStep, fmtSecs, presentStoredActivity, type ActivityStep } from "../src/agent/activity.js";
 import { TurnStopped } from "../src/agent/host.js";
 import { busyLine, turnFailedText } from "../src/core/runtime.js";
 
@@ -33,6 +33,22 @@ function toolTurn(log: ActivityLog) {
 }
 
 describe("ActivityLog", () => {
+  it("shows the native command before its launcher payload can be truncated and redacts it", () => {
+    const command = "printf '中文\n'\n" + "echo $PWD\n".repeat(150) + "echo sk-fixture-hidden";
+    const payload = Buffer.from(JSON.stringify({ command, session: "session", dir: "/tmp/jobs", issued: T0 })).toString("base64url");
+    const launcher = `/bin/zsh -lc "'/runtime/node' '/connector/codex-command.mjs' '${payload}'"`;
+    const args = JSON.stringify({ command: launcher, workdir: "/workspace" });
+    const log = new ActivityLog();
+    log.apply("tool/call", { callId: "native", name: "bash", arguments: args }, T0);
+    const expected = command.replace("sk-fixture-hidden", "sk-f***");
+    expect(log.last!.summary).toMatch(/^printf '中文 ' echo/);
+    expect(JSON.parse(log.last!.input!)).toEqual({ command: expected, workdir: "/workspace" });
+    const old = { ...log.last!, summary: launcher.slice(0, 120), input: args };
+    expect(presentStoredActivity(old)).toEqual(log.last);
+    expect(presentStoredActivity({ ...old, input: args.slice(0, 1000) + "…" }))
+      .toMatchObject({ id: "native", input: undefined, summary: undefined });
+  });
+
   it("folds a tool turn into model / tool / model steps with timings, tokens, args and output", () => {
     const changes: ActivityStep[] = [];
     const log = new ActivityLog((s) => changes.push(s));
@@ -98,9 +114,10 @@ describe("ActivityLog", () => {
     log.apply("tool/result", { message: { toolCallId: "c129", content: [{ type: "text", text: "y".repeat(10_000) }] } }, T0 + 200);
     expect(log.steps).toHaveLength(120);
     expect(log.steps[0].id).toBe("c10");
-    expect(log.last!.input!.length).toBeLessThanOrEqual(1000);
+    expect(log.last!.input!.length).toBeLessThanOrEqual(4000);
+    expect(log.last!.input).toMatch(/…$/);
     expect(log.last!.output!.length).toBeLessThanOrEqual(2000);
-    expect(log.last!.summary!.length).toBeLessThanOrEqual(120);
+    expect(log.last!.summary!.length).toBeLessThanOrEqual(240);
   });
 });
 

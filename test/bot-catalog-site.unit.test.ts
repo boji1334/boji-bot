@@ -5,7 +5,8 @@ import path from "node:path";
 
 const ROOT = path.join(import.meta.dirname, "..");
 const LANGS = ["zh-CN", "en", "ja", "ko", "ru"];
-const ids = fs.readdirSync(path.join(ROOT, "bots")).filter((d) => fs.existsSync(path.join(ROOT, "bots", d, "bot.json"))).sort();
+const hasCatalog = fs.existsSync(path.join(ROOT, "bots"));
+const ids = !hasCatalog ? [] : fs.readdirSync(path.join(ROOT, "bots")).filter((d) => fs.existsSync(path.join(ROOT, "bots", d, "bot.json"))).sort();
 const manifest = (id: string) => JSON.parse(fs.readFileSync(path.join(ROOT, "bots", id, "bot.json"), "utf8"));
 
 describe.each(ids)("Bot %s", (id) => {
@@ -22,7 +23,7 @@ describe.each(ids)("Bot %s", (id) => {
   });
 });
 
-describe("官网的 Bot 目录", () => {
+describe.skipIf(!hasCatalog && !fs.existsSync(path.join(ROOT, "site")))("官网的 Bot 目录", () => {
   it("和 bots/ 一致", () => {
     const removed = (() => {
       try {

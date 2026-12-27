@@ -8,6 +8,7 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { App } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
+import { storeGroupAttachments } from "../src/web/group-attachments.js";
 import { mockOpenAI, until } from "./helpers.js";
 
 let llm: Awaited<ReturnType<typeof mockOpenAI>>;
@@ -40,6 +41,68 @@ afterAll(async () => {
 });
 
 describe("群聊接口", () => {
+  it("saves the Orca audience, overrides it for one message, and rejects stale group changes", async () => {
+    const a = await bot("甲组"), b = await bot("乙组"), c = await bot("丙组");
+    const fixed = { kind: "bot", botId: a };
+    const created = await api("/groups", { method: "POST", body: { members: [a, b], replyMode: fixed } });
+    const { id, orcaView, revision } = created.json.group;
+    const route = "/groups/" + id;
+    const view = await fetch(base + "/amb/api/groups/view.mjs?v=" + orcaView);
+    expect(view.headers.get("content-type")).toMatch(/javascript/);
+    expect(await view.text()).toContain("export function bindGroupView");
+    expect((await api("/groups/view.mjs?v=old")).status).toBe(409);
+    const update = (body: object) => api(route, { method: "PUT", body });
+    const post = (text: string, revision: number) => api(route + "/messages", { method: "POST", body: { text, revision } });
+    async function check(replyMode: object, text: string, recipients: string[]) {
+      const before = (await api(route)).json;
+      expect(before.group.replyMode).toEqual(replyMode);
+      const count = llm.calls.length;
+      expect((await post(text, before.group.revision)).status).toBe(200);
+      await until(async () => !(await api(route)).json.group.running);
+      const added = (await api(route)).json.messages.slice(before.messages.length);
+      expect(added[0]).toMatchObject({ role: "user", content: text });
+      expect(added.slice(1).map((m: { botId: string }) => m.botId).sort()).toEqual([...recipients].sort());
+      expect(llm.calls.length - count).toBe(recipients.length);
+    }
+    await check(fixed, "请@乙组，核对", [b]);
+    await check(fixed, "核对", [a]);
+    const all = { kind: "all" }, mentions = { kind: "mentions" };
+    expect((await update({ replyMode: all, revision })).status).toBe(200);
+    expect((await update({ replyMode: fixed, revision })).status).toBe(409);
+    expect((await post("过期消息", revision)).status).toBe(409);
+    expect((await update({ replyMode: { kind: "bot", botId: c } })).status).toBe(400);
+    await check(all, "核对", [a, b]);
+    await check(all, "@乙组 核对", [b]);
+    expect((await update({ replyMode: mentions })).status).toBe(200);
+    await check(mentions, "核对", []);
+    await check(mentions, "@甲组 核对", [a]);
+    await update({ replyMode: fixed });
+    expect((await update({ members: [b, c] })).json.group.replyMode).toEqual(mentions);
+    await check(mentions, "核对", []);
+  });
+
+  it("resends the same text with only the retained attachments", async () => {
+    const members = [await bot("资料员"), await bot("核对员")];
+    const group = (await api("/groups", {method:"POST", body:{members}})).json.group.id;
+    const files = storeGroupAttachments(dataDir, group, ["kept", "removed"].map(name => ({
+      type:"file", name:name+".txt", data:Buffer.from(name+" fixture evidence"),
+    })));
+    const text = "@资料员 核对资料";
+    const mid = app.store.addMessage("group:"+group, "user", text, undefined, {files});
+    const edit = (removedFiles: string[], value = text) => api(`/groups/${group}/messages/${mid}`, {
+      method:"PATCH", body:{text:value, removedFiles, editedAt:0},
+    });
+    expect((await edit([files[1]+".other"])).status).toBe(400);
+    expect((await edit(files, "")).status).toBe(400);
+    expect((await edit([files[1]])).status).toBe(200);
+    await until(async () => !(await api("/groups/"+group)).json.group.running);
+    expect((await edit([files[0]])).status).toBe(409);
+    expect(app.store.latestConversationInput("group:"+group)?.files).toEqual([files[0]]);
+    const prompt = JSON.stringify(llm.calls.at(-1)?.messages);
+    expect(prompt).toContain("kept fixture evidence");
+    expect(prompt).not.toContain("removed fixture evidence");
+    expect(fs.existsSync(files[1])).toBe(true);
+  });
   it("至少两个机器人才能建群", async () => {
     const a = await bot("一号");
     expect((await api("/groups", { method: "POST", body: { members: [a] } })).status).toBe(400);

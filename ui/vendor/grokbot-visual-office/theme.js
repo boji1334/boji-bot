@@ -70,7 +70,7 @@ export default function registerTheme(PO) {
       for (var n = 0; n < w * h / 140; n++) R(g, random() * w, random() * h, 1, 1, n % 2 ? '#e0ded1' : '#eeece1');
       [[0.10, '#d4dbcd'], [0.16, '#bdcbbd'], [0.22, '#a6b8a8']].forEach(function (layer, i) {
         var points = [[0, h * 0.4]];
-        for (var x = 0; x <= w + 8; x += 8) points.push([x, h * layer[0] + Math.sin(x / (79 + i * 23) + i * 2) * h * 0.035 + Math.sin(x / 27 + i) * 4]);
+        for (var x = 0; x <= w + 8; x += 8) points.push([x, h * Number(layer[0]) + Math.sin(x / (79 + i * 23) + i * 2) * h * 0.035 + Math.sin(x / 27 + i) * 4]);
         points.push([w, h * 0.4]); poly(g, points, layer[1]);
       });
       // Three stems, with short leaves; the room remains the dominant drawing.

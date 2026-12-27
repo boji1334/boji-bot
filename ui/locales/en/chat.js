@@ -1,11 +1,20 @@
 // chat · en
 export default {
+  resultTitle: "Task result",
+  resultMissing: "This result is no longer in this conversation.",
+  followup: {"queue":"Queue","steer":"Steer","wait":"The current turn did not accept steering. Queued messages run in order."},
   attachments: {
     "add": "Add images or files",
     "preview": "Attachments to send",
     "remove": "Remove {name}",
     "drop": "Drop to add images or files",
     "uploading": "Uploading {index}/{total} · {name}",
+    "uploadBatch": "Uploading attachments · {done}/{total} confirmed",
+    "uploadConfirming": "Upload sent, awaiting confirmation",
+    "uploadStalled": "Upload progress paused",
+    "uploadRetrying": "Retrying upload · attempt {count}",
+    "uploadEta": "About {time} left",
+    "connectionFailed": "Live connection interrupted",
     "count": "Up to 8 attachments per message",
     "size": "Files must be nonempty and at most 10 MB each",
     "total": "Attachments are limited to 20 MB per message",

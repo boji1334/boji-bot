@@ -1,5 +1,8 @@
 // activity · zh-CN（components/activity.js：回复上方的工作状态行与处理过程）
 export default {
+  commandRunActive: "正在运行命令 · 共 {count} 条",
+  commandRunFinished: "已运行 {count} 条命令",
+  commandRunErrors: "{count} 条失败",
   "streamMessageTyping": "正在输出回复",
   "streamMessageComplete": "这段回复已输出",
   "streamMessageInterrupted": "输出已中断，以上为已收到的内容",
@@ -39,6 +42,7 @@ export default {
   stepFor: "{step}，已用 {d}",
   "processRecords": "本轮执行记录",
   "processCount": "执行记录 · {count} 条",
+  "turnCommands": "本轮命令 · {count} 条",
   "progressHistory": "之前的进展 · {count} 条",
   "olderUpdates": "查看更早的 {count} 条进展",
   "olderOperations": "查看更早的 {count} 条操作",

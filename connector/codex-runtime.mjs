@@ -41,7 +41,9 @@ export async function codexLaunch({ home, root, bridge, botId, scripts, runtime,
     if(spec.env&&Object.keys(spec.env).length)config.push('[mcp_servers.'+quote(name)+'.env]',...Object.entries(spec.env).map(([k,v])=>quote(k)+' = '+quote(v)));
   }
   fs.writeFileSync(path.join(codexHome, 'config.toml'), config.join('\n') + '\n', { mode: 0o600 });
-  return { command: nativeCommand, args: ['app-server', '--listen', 'stdio://', '-c', 'bypass_hook_trust=true'], cwd: root,
+  // Hook configuration is supplied when opening a thread. Newer servers
+  // reject the old -c override before the first protocol handshake.
+  return { command: nativeCommand, args: ['app-server', '--listen', 'stdio://'], cwd: root,
     env: { ...env, CODEX_HOME: codexHome, AMB_BRIDGE_URL: bridge, AMB_BOT_ID: botId, AMB_NATIVE_RUNTIME: runtime, AMB_PERMISSION_PRESET: permission, AMB_NATIVE_JOB_DIR: jobDirectory(home), AMB_NATIVE_NODE: node },
     skillRoots: [path.join(os.homedir(), '.agents', 'skills'), path.join(os.homedir(), '.codex', 'skills'), path.join(home, 'skills')].filter(x => fs.existsSync(x)) };
 }

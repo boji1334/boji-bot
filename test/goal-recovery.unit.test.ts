@@ -86,7 +86,7 @@ describe('persistent goal recovery',()=>{
  it('forwards native request retry events without ending the active turn',()=>{
   const {h,s}=setup(),events:any[]=[];h.client.subscribe((n:any)=>events.push(n));h.notification('turn/started',{threadId:'native',turn:{id:'turn'}});
   for(let i=0;i<5;i++)h.notification('error',{threadId:'native',willRetry:true,error:{message:'connection lost'}});
-  const retries=events.filter(n=>n.params?.event?.type==='llm/retry');expect(retries.map(n=>n.params.event.data.retry)).toEqual([1,2,3,4,5]);expect(retries.every(n=>n.params.event.data.maxRetries===5)).toBe(true);expect(h.activeTurns.has(s.native)).toBe(true);expect(events.some(n=>n.params?.status==='idle')).toBe(false);
+  const retries=events.filter(n=>n.params?.event?.type==='llm/retry');expect(retries.map(n=>n.params.event.data.retry)).toEqual([1,2,3,4,5]);expect(retries.every(n=>n.params.event.data.maxRetries===undefined && n.params.event.data.delayMs===undefined)).toBe(true);expect(h.activeTurns.has(s.native)).toBe(true);expect(events.some(n=>n.params?.status==='idle')).toBe(false);
  });
  it('does not report a failed native turn as successful when error details are missing',()=>{
   const {h}=setup(),events:any[]=[];h.client.subscribe((n:any)=>events.push(n));h.notification('turn/completed',{threadId:'native',turn:{id:'turn',status:'failed'}});

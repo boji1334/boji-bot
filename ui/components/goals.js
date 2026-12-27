@@ -27,6 +27,7 @@ export function GoalControl({ botId, scopeKey, open, draft, onOpen, onClose }) {
   };
   const goal = data?.goal, status = data?.recovery?.blocked ? 'blocked' : goal?.status;
   const pending=data?.pending?.state==='queued'&&status!=='active';
+  if (!goal && !pending && !open) return null;
   return html`<div class="goal-control"><button type="button" class="workspace-chip goal-chip" onClick=${onOpen} title=${t("custom.goal.command")}><span aria-hidden="true">◎</span><span>${t("custom.goal.title")}${goal ? " · " + (pending?t('custom.goal.waitingResume'):t(statusKey(status))) : ""}</span></button>
     ${open && html`<${Portal}><${GoalSheet} key=${data?.signature || "loading"} data=${data} error=${error} draft=${draft} onChange=${change} onRefresh=${load} onClose=${onClose} /><//>`}</div>`;
 }

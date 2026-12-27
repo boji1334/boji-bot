@@ -28,11 +28,20 @@ export function useStore(store) {
 // —— toasts ——
 export const toasts = createStore([]);
 let toastSeq = 0;
-/** 成功提示 1.6 秒后淡出；错误提示一直留着，直到点掉 */
+const removeExpiredToasts = () => {
+  const now = Date.now();
+  toasts.set(list => list.filter(item => item.expiresAt > now));
+};
+globalThis.document?.addEventListener("visibilitychange", removeExpiredToasts);
+/** 错误提示最多显示 10 秒，相同提示合并且不延长。 */
 export function toast(text, kind = "ok") {
+  removeExpiredToasts();
+  const existing = toasts.get().find(item => item.kind === kind && item.text === text);
+  if (kind === "err" && existing) return existing.id;
   const id = ++toastSeq;
-  toasts.set((l) => [...l.filter((t) => !(t.kind === kind && t.text === text)), { id, text, kind }]);
-  if (kind !== "err") setTimeout(() => dismissToast(id), 1600);
+  const duration = kind === "err" ? 10_000 : 1_600;
+  toasts.set((l) => [...l.filter((t) => !(t.kind === kind && t.text === text)), { id, text, kind, expiresAt: Date.now() + duration }]);
+  setTimeout(() => kind === "err" ? removeExpiredToasts() : dismissToast(id), duration);
   return id;
 }
 export function dismissToast(id) {

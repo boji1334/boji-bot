@@ -17,7 +17,7 @@
 // Rule sessions (`rule-<rule>-<run>`, one fresh session per run of a standing rule, 3d) are decorated from the host's
 // answer to /dsh/task-config (the host owns the mode): the denied tools (observe denies everything that acts), the rule
 // section, a rule variant of task_report (done with or without a message, failed, progress; no needs_you) and the
-// session's sandbox (observe: read-only; act: at most workspace-write), which amb-permission applies before every tool
+// session's sandbox (observe: read-only; act: active workspace preset), which amb-permission applies before every tool
 // call through a shared per-session map. Subagents of a rule session inherit its config. If the host cannot be
 // reached the session fails closed: read-only and every tool refused.
 //
@@ -98,14 +98,19 @@ export function apply(ctx) {
 
   // ---------- chat sessions: start, message and list background tasks ----------
   if (call) {
+    const goalParameters = {
+      continuous_goal: { type: 'string', description: '群统筹专用，用户明确要求持续达标时填写总验收条件和限制。' },
+      watch_task: { type: 'string', description: '关联同群执行任务 ID，回执唤醒统筹。' },
+    }
     const tool = (op) => (args, exec) => host('/dsh/task-tool', { sessionId: sessionOf(exec), op, args }, exec.signal)
     ctx.tools.register(defineTool({
       name: 'task_start',
-      description: 'Start a separate background task only when the user explicitly requests background execution (后台做), scheduling or independent parallel work. By default, carry out work in this conversation and deliver its result here, even if it needs many steps or takes a long time. Do not use this tool merely because the work takes more than a few minutes. Progress and the final result remain visible in the originating chat. Reuse an existing executor for follow-ups; never start a second copy or execute its workload again.',
+      description: 'Start only when the user explicitly requests background, scheduled or independent parallel work. By default, carry out work in this conversation even for long tasks. Reuse existing tasks with task_message, never start a second copy.',
       parameters: {
         title: { type: 'string', required: true, description: 'Short title in the user\'s language.' },
-        brief: { type: 'string', required: true, description: 'What to do and what result to give, at most 1,500 characters. The user\'s words and the recent chat are added automatically.' },
-        anytime: { type: 'boolean', description: 'true only when the user asked to be told the moment it is done, even at night. Otherwise a result that is ready during their quiet hours waits until morning.' },
+        brief: { type: 'string', required: true, description: 'Work and deliverable, up to 1,500 characters. Recent chat is included.' },
+        ...goalParameters,
+        anytime: { type: 'boolean', description: 'Only for explicit immediate delivery even at night.' },
         budget_usd: { type: 'number', description: 'Only when the user names a spending limit, in US dollars. Default 1.' },
       },
       output: TEXT_OUT,
@@ -113,8 +118,9 @@ export function apply(ctx) {
     }))
     ctx.tools.register(defineTool({
       name: 'task_message',
-      description: 'Pass the user\'s message to one of their background tasks when they refer to it or answer its question: a working task sees it at its next step, a finished or waiting one resumes with it.',
+      description: 'Forward user input when they refer to it or answer its question. A running task sees it next step, a finished or waiting task resumes.',
       parameters: {
+        ...goalParameters,
         task: { type: 'string', required: true, description: 'Task id or part of its title.' },
         text: { type: 'string', required: true, description: 'The message, in the user\'s words.' },
       },
@@ -179,18 +185,27 @@ export function apply(ctx) {
 
   const reportTool = () => defineTool({
     name: 'task_report',
-    description: 'Report this background task\'s state to the app. done: finished. failed: you cannot finish it. For both, message is the one line the user receives (at most 300 characters, in their language): the result, where it is and what you chose; files are files to send them. needs_you only if a wrong guess could cause harm, cost money or waste most of the work, you need something only the user has, or the step cannot be undone; decide everything else yourself. The app asks the user question now. With default (rare), keep working on what does not depend on the answer; if you finish first, use default and say so in message. Without default, their answer is your next message. progress is recorded, never sent. After done, failed or needs_you without default, end your turn.',
+    description: [
+      'Progress is recorded, never sent as a final result.',
+      'For done or failed, message is the one line the user receives (at most 300 characters in their language). Include the result, location and what you chose.',
+      'Use needs_you only if a wrong guess could cause harm, cost money or waste most of the work, you need something only the user has, or the step cannot be undone. In other cases, decide everything else yourself.',
+      'The app asks the user question now. With default (rare), keep working on what does not depend on the answer. If you finish first, use default and say so in message. Without default, their answer is your next message.',
+      'After done, failed or needs_you without default, end your turn.',
+    ].join(' '),
     parameters: {
       state: { type: 'string', required: true, enum: ['progress', 'needs_you', 'done', 'failed'] },
-      summary: { type: 'string', required: true, description: 'What you did and found, for the record (not sent to the user).' },
-      message: { type: 'string', description: 'For done and failed: the one line for the user.' },
-      files: { type: 'array', items: { type: 'string' }, description: 'Paths of files to send to the user, relative to your folder.' },
-      question: { type: 'string', description: 'For needs_you: one short question.' },
-      options: { type: 'array', items: { type: 'string' }, description: 'For needs_you: choices, if any.' },
-      default: { type: 'string', description: 'For needs_you: the answer you go with if they do not reply (one of options). Omit it when only the user can decide.' },
+      summary: { type: 'string', required: true, description: 'Work and findings.' },
+      message: { type: 'string' },
+      files: { type: 'array', items: { type: 'string' }, description: 'Task-relative delivery paths.' },
+      question: { type: 'string', description: 'One short question for needs_you.' },
+      options: { type: 'array', items: { type: 'string' } },
+      handoff: { type: 'string', enum: ['plan', 'result', 'continue', 'complete', 'pause'], description: 'Collaboration or continuous goal decision.' },
+      next_action: { type: 'string', description: 'Concrete change for plan/continue.' },
+      verification: { type: 'string', description: 'Acceptance check or evidence.' },
+      default: { type: 'string', description: 'One option. Omit it when only the user can decide.' },
     },
     output: TEXT_OUT,
-    execute: (args, exec) => host('/dsh/task-report', { sessionId: sessionOf(exec), ...args }, exec.signal),
+    execute: (args, exec) => host('/dsh/task-report', { ...args, sessionId: sessionOf(exec), botId }, exec.signal),
   })
 
   const ruleReportTool = (mode) => defineTool({
@@ -200,10 +215,11 @@ export function apply(ctx) {
       state: { type: 'string', required: true, enum: ['progress', 'done', 'failed'] },
       summary: { type: 'string', required: true, description: 'What you checked and found, for the record.' },
       message: { type: 'string', description: 'For done: the one line for the user, or nothing.' },
+      ...(mode === 'act' ? { files: { type: 'array', items: { type: 'string' }, description: 'Group receipt attachments, existing paths inside this bot workspace.' } } : {}),
       ...(mode === 'observe' ? { would: { type: 'string', description: 'What you would have done if you could act.' } } : {}),
     },
     output: TEXT_OUT,
-    execute: (args, exec) => host('/dsh/task-report', { sessionId: sessionOf(exec), ...args }, exec.signal),
+    execute: (args, exec) => host('/dsh/task-report', { ...args, sessionId: sessionOf(exec), botId }, exec.signal),
   })
 
   /** The host's config for a rule run (mode, denied tools, section, sandbox); fail closed when it cannot be reached. */
@@ -212,7 +228,10 @@ export function apply(ctx) {
     try {
       const r = await call('/dsh/task-config', { botId, sessionId: id }, AbortSignal.timeout(10_000))
       if (r?.error || r?.kind !== 'rule') throw new Error(String(r?.error ?? 'not a rule session'))
-      return { mode: r.mode === 'act' ? 'act' : 'observe', deny: r.deny ?? [], denyPrefix: r.denyPrefix ?? [], section: String(r.section ?? ''), permission: r.permission === 'workspace-write' ? 'workspace-write' : 'read-only' }
+      const mode = r.mode === 'act' ? 'act' : 'observe'
+      const permission = mode === 'act' && ['workspace-write', 'danger-full-access'].includes(r.permission)
+        ? r.permission : 'read-only'
+      return { mode, deny: r.deny ?? [], denyPrefix: r.denyPrefix ?? [], section: String(r.section ?? ''), permission }
     } catch (e) {
       ctx.logger?.warn?.(`amb-tasks: no config for rule session ${id}: ${e?.message ?? e}`)
       return RULE_FALLBACK
@@ -231,7 +250,7 @@ export function apply(ctx) {
       if (cfg.denyPrefix.some((p) => name.startsWith(p)) || cfg.deny.includes(name)) return 'This tool is not available while running a rule.'
       return undefined
     })
-    const deny = known([...new Set([...TASK_DENY, ...cfg.deny])])
+    const deny = known([...new Set([...CHAT_TOOLS, 'present', ...cfg.deny])])
     if (deny.length) agent.ctx.tools.restrict({ deny })
   }
 

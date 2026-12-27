@@ -3,7 +3,7 @@
   "productName": "boji1334yd-bot",
   "version": "0.1.22",
   "private": true,
-  "description": "boji1334yd-bot：任意模型的个人 AI 助手（飞书 + 微信 iLink），内置 magpie 模型网关",
+  "description": "Boji Bot · 自托管的多智能体工作台，支持群聊协作、远程工作区和实验跟踪",
   "license": "MIT",
   "type": "module",
   "main": "dist/electron/main.js",
@@ -15,6 +15,7 @@
     "build:magpie": "node scripts/build-magpie.mjs",
     "build": "tsc -p tsconfig.build.json",
     "build:web": "node scripts/build-web.mjs",
+    "prepare:voice": "node scripts/prepare-sensevoice.mjs",
     "build:icons": "node scripts/build-custom-app-icons.cjs",
     "start": "tsx src/main.ts",
     "dev": "tsx watch src/main.ts",
@@ -22,11 +23,12 @@
     "weixin:login": "tsx src/cli/weixin-login.ts",
     "bot": "tsx src/cli/amb-bot.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck:ui": "tsc -p tsconfig.ui.json --noEmit",
     "test": "vitest run",
     "docs:check": "node scripts/check-readme.mjs",
     "i18n:check": "node scripts/i18n-check.mjs && tsx scripts/locales-check.ts && node scripts/check-readme.mjs",
     "i18n:status": "tsx scripts/locales-check.ts --status",
-    "electron:dev": "node scripts/prepare-node.mjs && npm run build && node scripts/start-desktop.mjs",
+    "electron:dev": "node scripts/prepare-node.mjs && npm run prepare:voice && npm run build && node scripts/start-desktop.mjs",
     "dist": "npm run i18n:check && npm run build && node scripts/prepare-dsh.mjs && node scripts/bundle-dsh.mjs && node scripts/build-magpie.mjs --target current && node scripts/fetch-cua-driver.mjs --target current && electron-builder",
     "electron:smoke": "npm run build && node scripts/electron-smoke.mjs",
     "dist:linux": "npm run i18n:check && npm run build && node scripts/prepare-dsh.mjs --os linux --cpu x64 && node scripts/bundle-dsh.mjs --os linux --cpu x64 && node scripts/build-magpie.mjs --target linux/amd64,linux/arm64 && node scripts/fetch-cua-driver.mjs --target linux/x64,linux/arm64 && electron-builder --linux",
@@ -49,6 +51,7 @@
     "qrcode-terminal": "^0.12.0",
     "ssh2": "1.17.0",
     "three": "0.187.0",
+    "web-push": "4.0.0",
     "ws": "8.22.0"
   },
   "devDependencies": {
@@ -75,12 +78,18 @@
     "appId": "dev.anymodel.bot",
     "productName": "boji1334yd-bot",
     "artifactName": "boji1334yd-bot-${version}-${os}-${arch}.${ext}",
+    "beforePack": "scripts/prepare-sensevoice.mjs",
     "directories": {
       "output": "release",
       "buildResources": "assets"
     },
     "files": [
       "dist/**",
+      "vendor/orca-groups/**",
+      "connector/*.mjs",
+      "connector/codex/package*.json",
+      "dsh-runtime/package*.json",
+      "dsh-runtime/plugins/*.mjs",
       "ui/**",
       "assets/**",
       "!assets/icon.icns",
@@ -97,6 +106,9 @@
       "!dist/linux*-unpacked{,/**}"
     ],
     "asar": true,
+    "asarUnpack": [
+      "connector/**"
+    ],
     "mac": {
       "category": "public.app-category.productivity",
       "icon": "assets/icon.icns",

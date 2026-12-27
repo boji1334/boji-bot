@@ -111,9 +111,14 @@ export function apply(ctx) {
     const downstream = await next()
     if (downstream?.kind !== 'allow') return downstream
     const session = exec?.agent?.session
-    const preset = globalThis[PRESETS]?.get(String(session?.id ?? ''))
-    const isRule = preset !== undefined || /^rule-/.test(String(session?.id ?? ''))
-    const effectiveMode = isRule && mode !== 'ask' ? 'workspace' : mode
+    const sessionId = String(session?.id ?? exec?.agent?.id ?? '')
+    const preset = globalThis[PRESETS]?.get(sessionId)
+    // The host validates the active run. Gating its own receipt would make
+    // read-only observations reject every result and eventually pause the rule.
+    if (exec.name === 'task_report' && (/^task-/.test(sessionId) || (preset && /^rule-/.test(sessionId)))) return downstream
+    const isRule = preset !== undefined || /^rule-/.test(sessionId)
+    const effectiveMode = isRule && mode === 'full' && preset !== 'danger-full-access' ? 'workspace' : mode
+    if (effectiveMode === 'full') return downstream
     let cwd = root
     try {
       const current = ctx.get?.('workingDirectory')?.get?.(session)

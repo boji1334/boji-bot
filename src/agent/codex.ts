@@ -12,8 +12,24 @@ import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import type { ControlChannel } from './control.js';
 
+const HTTP_RETRIES = 2;
+// The gateway can report a failed upstream dial inside an HTTP 200 stream.
+// Let the native client reconnect the model step without replaying the turn.
+const STREAM_RETRIES = 2;
+const STREAM_IDLE_MS = 180_000;
+
+/** Terminal events have already been sent to background task subscribers. */
+class ReportedTurnError extends Error {}
+
 type Notification = { method: string; params: any };
-type Session = { alias: string; native?: string; cwd: string; model: string; effort?: string; turn?: string; count: number; permission?: string; loaded?: boolean; seed?: string; instructionHash?: string; rolloutPath?: string; goal?: any; resumeGoal?: boolean; goalRecoveryAttempts?: number; goalRecoveryError?: string; requestRetries?: number; retryPolicy?: number; mode?: NativeMode; appliedMode?: NativeMode; tokenUsage?: any; appliedModel?: string; appliedEffort?: string; requestedEffort?: string };
+type ServiceTier = "default" | "priority";
+type Session = {
+  alias: string; native?: string; cwd: string; model: string; effort?: string; serviceTier?: ServiceTier;
+  turn?: string; count: number; permission?: string; loaded?: boolean; seed?: string; instructionHash?: string; rolloutPath?: string;
+  goal?: any; resumeGoal?: boolean; goalRecoveryAttempts?: number; goalRecoveryError?: string; requestRetries?: number; retryPolicy?: number;
+  mode?: NativeMode; appliedMode?: NativeMode; tokenUsage?: any; appliedModel?: string; appliedEffort?: string;
+  requestedEffort?: string; requestedServiceTier?: ServiceTier;
+};
 type Running = { session: Session; resolve: (v: any) => void; reject: (e: Error) => void; observer?: (n: Notification) => void; events: Array<{type: string; data: any}>; text: string; operation?: NativeOperation; lastUsage?: any; ended?: any; started?: boolean; counted?: boolean; submitting?: boolean; cancelled?: boolean; finishing?: NodeJS.Timeout; nativeTurn?: string; lastEventAt?: number; revision?: number; checking?: boolean };
 export interface CodexOptions {
   home: string; cwd: string; model: string; env: Record<string,string>; scripts: string; runtimeDir: string;
@@ -50,7 +66,25 @@ export class CodexHarness {
   constructor(private o: CodexOptions) {
     this.dbFile=path.join(o.home,'codex-sessions.json');
     try { const data=JSON.parse(fs.readFileSync(this.dbFile,'utf8'));for(const [child,parent] of data.parents||[])this.parents.set(child,parent);for(const s of data.sessions||[])this.sessions.set(s.alias,{...s,loaded:false,turn:undefined}); } catch(e:any) { if(e.code!=='ENOENT')throw Error('Codex 会话索引损坏，请检查后恢复；没有自动重建。'); }
-    this.client={ subscribe:(fn:any)=>{this.listeners.add(fn);return()=>this.listeners.delete(fn);}, prompt:async(id:string,input:any)=>{const messageId=crypto.randomUUID();setImmediate(()=>{void this.run(id,input,undefined,messageId).catch(e=>{this.event(id,'turn/end',{reason:{kind:'error',error:{message:String(e?.message||e)}}});this.emit({method:'session.status',params:{sessionId:id,status:'idle'}});});});return messageId;},isDescendantOf:(id:string,root:string)=>this.root(id)===root, aliasFor:(id:string)=>this.root(id) };
+    this.client = {
+      subscribe: (fn: (n: Notification) => void) => {
+        this.listeners.add(fn);
+        return () => this.listeners.delete(fn);
+      },
+      prompt: async (id: string, input: any) => {
+        const messageId = crypto.randomUUID();
+        setImmediate(() => {
+          void this.run(id, input, undefined, messageId).catch(error => {
+            if (error instanceof ReportedTurnError) return;
+            this.event(id, 'turn/end', {reason: {kind: 'error', error: {message: String(error?.message || error)}}});
+            this.emit({method: 'session.status', params: {sessionId: id, status: 'idle'}});
+          });
+        });
+        return messageId;
+      },
+      isDescendantOf: (id: string, root: string) => this.root(id) === root,
+      aliasFor: (id: string) => this.root(id),
+    };
   }
   private persist():void {fs.mkdirSync(this.o.home,{recursive:true,mode:0o700});const temp=this.dbFile+'.tmp-'+crypto.randomUUID();fs.writeFileSync(temp,JSON.stringify({parents:[...this.parents],sessions:[...this.sessions.values()].map(({loaded,turn,...s})=>s)}),{mode:0o600});fs.renameSync(temp,this.dbFile);}
   private alias(id:string):string {return this.sessions.has(id)?id:[...this.sessions.values()].find(s=>s.native===id)?.alias??id;}
@@ -148,10 +182,22 @@ export class CodexHarness {
       return {action:reply?.approved?'accept':'decline',...(reply?.approved?{content:{}}:{})};
     }
     if(/requestApproval$/.test(m.method)){
-      const session=this.sessions.get(this.root(p.threadId));
-      if(session?.permission==='readonly'){return m.method==='item/permissions/requestApproval'?{permissions:{},scope:'turn'}:{decision:'decline'};}
-      const reply=await this.o.requestApproval({kind:'approval',botId:this.o.env.AMB_BOT_ID,sessionId:this.root(p.threadId),callId:p.itemId,toolName:m.method.includes('fileChange')?'apply_patch':'bash',reason:[p.reason,p.command,JSON.stringify(p.changes||{})].filter(Boolean).join('\n')});
-      if(m.method==='item/permissions/requestApproval')return {permissions:{},scope:'turn'};
+      const alias = this.root(p.threadId);
+      const session = this.sessions.get(alias);
+      const permissions = m.method === 'item/permissions/requestApproval';
+      const decline = permissions ? { permissions: {}, scope: 'turn' } : { decision: 'decline' };
+      if (!session || session.permission === 'readonly' || this.stoppedSessions.has(alias)) return decline;
+      const file = m.method === 'item/fileChange/requestApproval';
+      if (!permissions && !file && m.method !== 'item/commandExecution/requestApproval') return decline;
+      if (session.permission === 'full') {
+        const policy = await this.o.sessionPolicy?.(alias);
+        if (!policy || policy.error || (policy.sessionId && policy.sessionId !== alias)) return decline;
+        if (policy.kind === 'rule' && (policy.mode !== 'act' || policy.permission !== 'danger-full-access')) return decline;
+        if (this.stoppedSessions.has(alias) || (!this.runs.has(alias) && !this.activeTurns.has(session.native || ''))) return decline;
+        return permissions ? { permissions: p.permissions ?? {}, scope: 'turn' } : { decision: 'accept' };
+      }
+      const reply=await this.o.requestApproval({kind:'approval',botId:this.o.env.AMB_BOT_ID,sessionId:alias,callId:p.itemId,toolName:file?'apply_patch':'bash',reason:[p.reason,p.command,JSON.stringify(p.changes||{})].filter(Boolean).join('\n')});
+      if(permissions)return decline;
       return {decision:reply?.approved?'accept':'decline'};
     }
     if(m.method==='item/tool/requestUserInput'){
@@ -192,7 +238,9 @@ export class CodexHarness {
       r.session.turn=undefined;
       this.event(alias,'turn/end',{turn:r.session.count,reason:error?{kind:'error',error}:{kind:ended.status==='interrupted'?'cancelled':'done'}});
       this.runs.delete(alias);this.emit({method:'session.status',params:{sessionId:alias,status:'idle'}});
-      error?r.reject(Error(error.message||JSON.stringify(error))):r.resolve({sessionId:alias,finalResponse:r.text||(r.operation?.action==='compact'?'Codex 原生上下文压缩已完成。':''),events:r.events});this.persist();
+      if (error) r.reject(new ReportedTurnError(error.message || JSON.stringify(error)));
+      else r.resolve({sessionId:alias,finalResponse:r.text||(r.operation?.action==='compact'?'Codex 原生上下文压缩已完成。':''),events:r.events});
+      this.persist();
     },200);
   }
   /** A completed reply is independent of background shells/children. Never stop
@@ -247,6 +295,17 @@ export class CodexHarness {
     if(method==='item/started'||method==='item/completed'){
       const i=p.item||{},done=method==='item/completed';
       if(i.type==='contextCompaction')this.event(id,done?'compaction/end':'compaction/start',{itemId:i.id});
+      // Native Persistent waits are separate items. Track them as running tools so
+      // the idle watchdog can distinguish a planned wait from a stalled request.
+      if (i.type === "sleep") {
+        if (done) {
+          this.event(id, "tool/result", { message: { toolCallId: i.id, isError: false, content: [] } });
+        } else {
+          this.event(id, "tool/call", {
+            callId: i.id, name: "clock.sleep", arguments: JSON.stringify({ duration_ms: i.durationMs }),
+          });
+        }
+      }
       if(i.type==='subAgentActivity'){
         if(i.kind==='started')this.childStarted(id,i.agentThreadId,i.id);
         if(done&&['completed','interrupted'].includes(i.kind))this.childFinished(i.agentThreadId,i.kind==='completed'?'ok':'cancelled');
@@ -269,7 +328,11 @@ export class CodexHarness {
     if(method==='item/mcpToolCall/progress')this.event(id,'codex/progress',{itemId:p.itemId,message:p.message});
     if(method==='item/agentMessage/delta')this.textStream.delta(id,p.turnId||this.activeTurns.get(id)||r?.nativeTurn||'',p.itemId,String(p.delta||''));
     if(method==='item/commandExecution/outputDelta')this.event(id,'tool/output',{itemId:p.itemId,delta:String(p.delta||'')},true);
-    if(method==='error'&&p.willRetry){const retry=s?(s.requestRetries=(s.requestRetries??0)+1):1;this.event(id,'llm/retry',{turn,retry,maxRetries:5,failure:p.error||{},delayMs:p.retryDelayMs||0});}
+    if(method==='error'&&p.willRetry){
+      const count=s?(s.requestRetries=(s.requestRetries??0)+1):1;
+      const reported=/\b(\d+)\/(\d+)\b/.exec(String(p.error?.message??''));
+      this.event(id,'llm/retry',{turn,retry:reported?Number(reported[1]):count,maxRetries:reported?Number(reported[2]) : undefined,failure:p.error||{},delayMs:p.retryDelayMs});
+    }
     if(method==='turn/completed'){
       // A late completion from an older turn must not end a newly woken turn.
       if(p.turn?.id&&this.activeTurns.get(id)&&p.turn.id!==this.activeTurns.get(id))return;
@@ -296,20 +359,42 @@ export class CodexHarness {
     return {id:alias,run:(input:any,opts:any)=>this.run(alias,input,opts?.onNotification),setWorkingDirectory:async(cwd:string)=>{this.sessions.get(alias)!.cwd=cwd;this.persist();},setSeed:(seed:string)=>{this.sessions.get(alias)!.seed=seed;}};
   }
   async resumeSession(alias:string):Promise<any>{const s=this.sessions.get(alias);if(!s?.native)throw Object.assign(Error('No native Codex session mapping'),{code:'CODEX_LEGACY_SESSION'});await this.ensureSession(s);return this.session(alias);}
+  private async checkPersistentModel(model: string): Promise<void> {
+    const slug = model.split("/").at(-1);
+    const { data } = await this.request("model/list", { includeHidden: true });
+    const entry = data?.find((row: { model: string }) => row.model === slug);
+    if (!entry?.supportedReasoningEfforts?.some((level: { reasoningEffort: string }) => level.reasoningEffort === "persistent"))
+      throw new Error(`当前 Codex 未声明 ${slug} 支持 Persistent，请更新 Codex 或关闭 Persistent。`);
+  }
   private async ensureSession(s:Session):Promise<Session>{
     const instructionHash=crypto.createHash('sha256').update(this.o.prompt()).update(s.cwd).digest('hex');
-    if(s.loaded&&s.instructionHash===instructionHash&&s.appliedModel===s.model&&s.requestedEffort===(s.effort||'')&&s.retryPolicy===5)return s;let pending=this.starting.get(s.alias);if(pending)return pending;
+    const serviceTier = s.serviceTier ?? "default";
+    const settingsChanged = s.appliedModel !== s.model || s.requestedEffort !== (s.effort || "") || s.requestedServiceTier !== serviceTier;
+    if(s.loaded&&s.instructionHash===instructionHash&&!settingsChanged&&s.retryPolicy===STREAM_RETRIES)return s;let pending=this.starting.get(s.alias);if(pending)return pending;
     pending=(async()=>{
+      if (s.effort === "persistent") await this.checkPersistentModel(s.model);
       const policy=s.alias.startsWith('rule-')?await this.o.sessionPolicy?.(s.alias):undefined;
       if(s.alias.startsWith('rule-')&&policy?.kind!=='rule')throw Error('规则执行策略未加载，任务已停止。');
-      const permission=policy?.permission==='read-only'?'readonly':policy?.permission==='workspace-write'?(this.o.permission==='ask'?'ask':'workspace'):this.o.permission;
+      let permission = this.o.permission;
+      if (policy) {
+        if (policy.mode !== 'act' || policy.permission === 'read-only') permission = 'readonly';
+        else if (policy.permission === 'workspace-write' && permission === 'full') permission = 'workspace';
+        else if (!['danger-full-access', 'workspace-write'].includes(policy.permission)) throw Error('规则权限无效。');
+      }
       s.permission=permission;
       const developerInstructions=this.o.prompt()+(s.alias.startsWith('task-')?'\n\n'+(this.o.env.AMB_TASK_RULES||'后台任务完成后调用 task_report，再结束本轮。'):'')+(policy?.section?'\n\n'+policy.section:'')+'\n\n当前 Bot 会话 ID：'+s.alias+'。调用 mcp__boji__ 工具时 session_id 固定填写此 ID。需要交付文件时调用 present。可按需使用最多两个子代理；子代理继承当前任务的工作区和权限，遵守项目 AGENTS.md。';
-      const params:any={cwd:s.cwd,model:s.model,modelProvider:'boji',developerInstructions,config:{bypass_hook_trust:true,"features.goals":true,"model_providers.boji.request_max_retries":5,"model_providers.boji.stream_max_retries":5,...(s.effort?{model_reasoning_effort:s.effort}:{})},approvalPolicy:permission==='full'?'never':'on-request',sandbox:permission==='full'?'danger-full-access':permission==='readonly'?'read-only':'workspace-write'};
+      const params:any={cwd:s.cwd,model:s.model,modelProvider:'boji',developerInstructions,config:{bypass_hook_trust:true,"features.goals":true,"model_providers.boji.request_max_retries":HTTP_RETRIES,"model_providers.boji.stream_max_retries":STREAM_RETRIES,"model_providers.boji.stream_idle_timeout_ms":STREAM_IDLE_MS,...(s.effort?{model_reasoning_effort:s.effort}:{})},approvalPolicy:permission==='full'?'never':'on-request',sandbox:permission==='full'?'danger-full-access':permission==='readonly'?'read-only':'workspace-write'};
+      params.serviceTier = serviceTier;
+      // Native shells inherit only core variables. Apply the tag on start and resume.
+      const gpuTag = this.o.env.LC_BOJI_GPU;
+      if (gpuTag) params.config["shell_environment_policy.set.LC_BOJI_GPU"] = gpuTag;
       const resumed=!!s.native,changed=resumed&&s.instructionHash!==instructionHash;
-      if(s.loaded&&(changed||s.appliedModel!==s.model||s.requestedEffort!==(s.effort||'')))await this.request('thread/unsubscribe',{threadId:s.native});
+      if(s.loaded&&(changed||settingsChanged))await this.request('thread/unsubscribe',{threadId:s.native});
+      s.loaded = false;
       const result=await this.request(resumed?'thread/resume':'thread/start',resumed?{...params,threadId:s.native,excludeTurns:true}:params,60000);
       s.native=result.thread.id;s.rolloutPath=result.thread.path||s.rolloutPath;
+      if ((s.effort === "persistent") !== (result.reasoningEffort === "persistent"))
+        throw new Error("Codex 返回的 Persistent 状态与选择不符，本轮已停止。");
       // 0.167 keeps the original developer message on resume. Append the changed,
       // trusted Bot configuration explicitly; never replace or replay user history.
       if(changed)await this.request('thread/inject_items',{threadId:s.native,items:[{type:'message',role:'developer',content:[{type:'input_text',text:'[Bot configuration updated; this supersedes earlier Bot configuration.]\n'+developerInstructions}]}]});
@@ -321,7 +406,8 @@ export class CodexHarness {
       // flag or the next turn/start is too late when a goal wakes the thread first.
       await this.request('thread/settings/update',{threadId:s.native,collaborationMode:this.collaborationMode(s)});
       s.appliedModel=result.model||s.model;s.appliedEffort=result.reasoningEffort??s.effort;s.requestedEffort=s.effort||'';s.instructionHash=instructionHash;s.loaded=true;
-      s.retryPolicy=5;s.appliedMode=s.mode??'default';this.persist();return s;
+      s.requestedServiceTier = serviceTier;
+      s.retryPolicy=STREAM_RETRIES;s.appliedMode=s.mode??'default';this.persist();return s;
     })().finally(()=>this.starting.delete(s.alias));this.starting.set(s.alias,pending);return pending;
   }
   private input(value:any):any[]{return typeof value==='string'?[{type:'text',text:value,text_elements:[]}]:value.map((v:any)=>v.type==='image'?{type:'image',url:'data:'+v.mimeType+';base64,'+v.data}:v.type==='skill'?{type:'skill',name:v.name,path:v.path}:{type:'text',text:v.text||'',text_elements:[]});}
@@ -345,6 +431,10 @@ export class CodexHarness {
       if(!activeTurn)s.count++;r.counted=true;
       if(messageId)this.event(alias,'user/message',{id:messageId});
       const blocks=this.input(input);if(!operation&&s.seed){blocks.unshift({type:'text',text:s.seed,text_elements:[]});s.seed=undefined;}
+      const startTurn = () => this.request('turn/start', {
+        threadId: s.native, input: blocks, model: s.model, serviceTier: s.serviceTier ?? "default",
+        ...(s.effort ? { effort: s.effort } : {}), collaborationMode: this.collaborationMode(s),
+      });
       let started:any;
       if(activeTurn){
         r.nativeTurn=activeTurn;r.lastEventAt=Date.now();
@@ -356,12 +446,12 @@ export class CodexHarness {
           // A transport failure is ambiguous: report it without replaying the task.
           if(!e.rpcError||this.activeTurns.has(s.native!)||!/(?:no active turn|turn.*(?:not found|no longer active)|expected.*turn|turn.*mismatch)/i.test(e.message))throw e;
           clearTimeout(r.finishing);r.ended=undefined;r.started=false;s.count++;
-          started=await this.request('turn/start',{threadId:s.native,input:blocks,model:s.model,...(s.effort?{effort:s.effort}:{}),collaborationMode:this.collaborationMode(s)});
+          started=await startTurn();
         }
       }
       else if(operation?.action==='review')started=await this.request('review/start',{threadId:s.native,target:operation.target,delivery:'inline'});
       else if(operation?.action==='compact'){await this.request('thread/compact/start',{threadId:s.native});}
-      else {s.appliedMode=s.mode??'default';started=await this.request('turn/start',{threadId:s.native,input:blocks,model:s.model,...(s.effort?{effort:s.effort}:{}),collaborationMode:this.collaborationMode(s)});}
+      else {s.appliedMode=s.mode??'default';started=await startTurn();}
       r.nativeTurn??=started?.turn?.id;r.submitting=false;this.persist();if(this.runs.get(alias)===r&&started?.turn?.id&&this.activeTurns.get(s.native!)===started.turn.id)s.turn=started.turn.id;this.maybeFinish(alias);for(const skill of skills)this.event(alias,'skill/submitted',{...skill,turn:s.count});return await finished;
     }catch(e){clearTimeout(r.finishing);if(this.runs.get(alias)===r)this.runs.delete(alias);throw e;}
   }
@@ -420,7 +510,13 @@ export class CodexHarness {
     const alias=this.alias(String(a.sessionId||''));const s=this.sessions.get(alias);
     if(op==='providers')return {};
     if(op==='idle')return {busy:Math.max(this.runs.size,this.activeTurns.size,[...this.sessions.values()].filter(s=>!s.goalRecoveryError&&(s.resumeGoal||s.goal?.status==='active')).length),jobs:this.jobs.size+[...this.children.values()].filter(c=>c.active).length};
-    if(op==='select'){if(!s)throw Error('Unknown Codex session');s.model=a.model;s.effort=a.effort;return {};}
+    if (op === 'select') {
+      if (!s) throw Error('Unknown Codex session');
+      s.model = a.model;
+      s.effort = a.effort;
+      s.serviceTier = a.serviceTier === "priority" ? "priority" : "default";
+      return {};
+    }
     if(op==='task-quiet'){const jobs=[...this.scopeJobs(alias),...this.scopeChildren(alias)];return {quiet:!this.runs.has(alias)&&!jobs.length,jobs};}
     if(['cancel','task-stop','task-cancel'].includes(op)){
       const cancelling=this.runs.get(alias);if(cancelling)cancelling.cancelled=true;

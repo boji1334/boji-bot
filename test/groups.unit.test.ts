@@ -66,6 +66,7 @@ describe("界面", () => {
   const load = async () => {
     // 界面模块在浏览器里跑：只补上它们加载时要的那一点
     (globalThis as any).window ??= { matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }), addEventListener() {}, removeEventListener() {} };
+    globalThis.matchMedia ??= window.matchMedia;
     (globalThis as any).document ??= { documentElement: { dataset: {}, style: { setProperty() {}, removeProperty() {} }, setAttribute() {}, removeAttribute() {} }, addEventListener() {}, removeEventListener() {} };
     (globalThis as any).localStorage ??= { getItem: () => null, setItem() {}, removeItem() {} };
     // @ts-expect-error 界面代码是不经构建的 JS

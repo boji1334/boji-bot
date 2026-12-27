@@ -12,6 +12,13 @@ export function localProxyFailureHint(message: string): string | undefined {
   return t("runtime.localProxyRefused", { address: `${match[1]}:${port}` });
 }
 
+/** A gateway may surface a failed upstream connection inside an otherwise valid stream. */
+export function modelNetworkFailureHint(message: string): string | undefined {
+  const dialTimeout = /\bPost\s+\\?"https?:\/\/[^\s"?#]+\/responses\/?\\?":\s*dial tcp(?:4|6)? \S+:\s*connect:\s*(?:operation timed out|connection timed out|i\/o timeout)\b/i;
+  if (dialTimeout.test(message)) return t("runtime.modelConnectTimeout");
+  return localProxyFailureHint(message);
+}
+
 /** Diagnostics retain the original error after the actionable explanation. */
 export function explainLocalProxyError(message: string): string {
   const hint = localProxyFailureHint(message);

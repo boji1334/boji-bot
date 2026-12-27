@@ -292,6 +292,8 @@ describe.skipIf(!runtime || !hasBwrap || process.platform !== "linux")("backgrou
     expect(items[0]).toMatchObject({ kind: "question", botName: "小蓝", subject: "调研 ASKQ", status: "等你回答", line: "中文还是英文？", channel: "weixin", taskId: t.id, actions: ["answer"] });
     expect(items[0].questions[0].options.map((o: any) => o.label)).toEqual(["中文", "英文"]);
     expect((await api("/agent")).attention).toBe(1);
+    // 等提问轮结束后再回答，确保走独立的 answer 唤醒路径。
+    await waitFor(() => app.store.listRuns({ taskId: t.id, states: ["ended"] }).some(r => r.outcome === "needs_you"));
     // 用户在微信里只回了一个编号：是回答，不进聊天
     const chats = calls.filter((c) => !c.task).length;
     ilink.push(OWNER, "1");
@@ -382,17 +384,34 @@ describe.skipIf(!runtime || !hasBwrap || process.platform !== "linux")("backgrou
     expect(app.store.listApprovals({ taskId: t.id }).map((a) => a.status)).toEqual(["cancelled"]);
   }, 180_000);
 
-  it("an approval from a task session lands on the task's WeChat chat, named after the task; 'y CODE' lets the task continue", async () => {
-    const t = await research("APPR1");
-    await waitFor(() => sentTo("需批准（任务「调研 APPR1」）").length === 1);
-    const row = app.store.listApprovals({ status: "pending", taskId: t.id })[0];
-    expect(row).toMatchObject({ kind: "approval", blocking: true, conversationId: CONV, tool: "bash", detail: "echo appr-$((40+2))" });
-    expect(row.expiresAt - row.createdAt).toBe(12 * 3600_000);
-    expect(sentTo("需批准（任务「调研 APPR1」）")[0].text).toBe(`需批准（任务「调研 APPR1」）：\`echo appr-$((40+2))\` — 回复 y ${row.code} / n ${row.code}`);
-    expect(stage("APPR1")).toBe("needs-you/approval");
-    expect((await api("/attention")).items.map((x: any) => [x.kind, x.subject, x.status, x.line])).toEqual([["approval", "调研 APPR1", "等你批准", "echo appr-$((40+2))"]]);
-    ilink.push(OWNER, `y ${row.code}`);
-    await waitFor(() => sentTo(`✅ 已批准 ${row.code}`).length === 1);
+  it("an approval from a task session lands on the task's WeChat chat, named after the task; 'y CODE' lets the task continue", async ({ onTestFinished }) => {
+    const ws = app.workspaces.active("default");
+    await app.workspaces.update("default", ws.id, { permission: "workspace" });
+    onTestFinished(async () => { await app.workspaces.update("default", ws.id, { permission: ws.permission }); });
+    // 工作区模式先批准聊天里的委派，再验证任务自身的命令审批。
+    ilink.push(OWNER, "RESEARCH APPR1");
+    const delegation = () => app.store.listApprovals({ status: "pending", conversationId: CONV }).find(r => r.tool === "task_start");
+    await waitFor(() => !!delegation());
+    ilink.push(OWNER, `y ${delegation()!.code}`);
+    await waitFor(() => sentTo("ACK-APPR1").length === 1);
+    const t = taskOf("APPR1")!;
+    const detail = `[${ws.device.name} · ${ws.name} · ${ws.root}]\necho appr-$((40+2))`;
+    const prompts = () => sentTo("需批准（任务「调研 APPR1」）");
+    const reasons = [/compound, interpolated or redirected command/, /danger-full-access/];
+    for (const [index, reason] of reasons.entries()) {
+      await waitFor(() => prompts().length === index + 1);
+      const row = app.store.listApprovals({ status: "pending", taskId: t.id })[0];
+      expect(row).toMatchObject({ kind: "approval", blocking: true, conversationId: CONV, tool: "bash", detail, reason: expect.stringMatching(reason) });
+      expect(row.expiresAt - row.createdAt).toBe(12 * 3600_000);
+      expect(prompts()[index].text).toBe(`需批准（任务「调研 APPR1」）：\`${detail}\` — 回复 y ${row.code} / n ${row.code}`);
+      expect(stage("APPR1")).toBe("needs-you/approval");
+      expect((await api("/attention")).items.map((x: any) => [x.kind, x.subject, x.status, x.line])).toEqual([["approval", "调研 APPR1", "等你批准", detail]]);
+      const ack = `✅ 已批准 ${row.code}`;
+      const before = sentTo(ack).length;
+      ilink.push(OWNER, `y ${row.code}`);
+      await waitFor(() => sentTo(ack).length === before + 1);
+      expect(app.store.getApproval(row.id)?.status).toBe("allowed");
+    }
     await waitFor(() => sentTo("APPROVED-APPR1").length === 1);
     expect(sentTo("APPROVED-APPR1")[0].text).toBe("APPROVED-APPR1<<ran>>。引用这条消息可以继续问。");
     await waitFor(() => stage("APPR1") === "ready");

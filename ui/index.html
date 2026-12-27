@@ -3,6 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="manifest" href="/boji-manifest.json" />
+  <link rel="apple-touch-icon" sizes="180x180" type="image/png" href="/amb/botapp/kit/design/boji-cat-home-180-v1.png" />
   <title>boji1334yd-bot</title>
   <script>
     // Start fresh conversation sync while the module bundle is downloading.
@@ -12,15 +14,23 @@
       var bot = "", match = /^#\/chat\/([^/?]+)/.exec(location.hash);
       try { bot = match ? decodeURIComponent(match[1]) : !location.hash ? localStorage.getItem("amb-bot") || "default" : ""; } catch (_) {}
       if (!/^[a-zA-Z0-9_-]{1,100}$/.test(bot)) bot = "";
-      var controller = window.AbortController ? new AbortController() : null, timer;
-      var timeout = new Promise(function (resolve) { timer = setTimeout(function () { if (controller) controller.abort(); resolve(null); }, 10000); });
-      var read = fetch("/amb/api/bootstrap" + (bot ? "?bot=" + encodeURIComponent(bot) : ""), { credentials: "same-origin", cache: "no-store", priority: "high", headers: { "x-amb-lang": document.documentElement.lang }, signal: controller ? controller.signal : undefined })
-        .then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; });
-      window.__ambBootstrap = Promise.race([read, timeout]).then(function (value) { clearTimeout(timer); if (value && value.version === 1) { window.__ambBootstrapData = value; window.__ambBootstrapAt = Date.now(); } return value; });
+      function readEarly(path) {
+        var controller = window.AbortController ? new AbortController() : null, timer;
+        var timeout = new Promise(function (resolve) { timer = setTimeout(function () { if (controller) controller.abort(); resolve(null); }, 3500); });
+        var read = fetch("/amb/api" + path, { credentials: "same-origin", cache: "no-store", priority: "high", headers: { "x-amb-lang": document.documentElement.lang }, signal: controller ? controller.signal : undefined })
+          .then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; });
+        return Promise.race([read, timeout]).then(function (value) { clearTimeout(timer); return value; });
+      }
+      window.__ambBootstrap = readEarly("/bootstrap" + (bot ? "?bot=" + encodeURIComponent(bot) : "")).then(function (value) { if (value && value.version === 1) { window.__ambBootstrapData = value; window.__ambBootstrapAt = Date.now(); } return value; });
+      var group = /^#\/group\/([a-zA-Z0-9_-]{1,100})(?:$|[/?])/.exec(location.hash);
+      if (group) {
+        var entry = { path: "/groups/" + group[1] };
+        entry.pending = readEarly(entry.path).then(function (value) { entry.data = value; entry.at = Date.now(); });
+        window.__ambGroupBootstrap = entry;
+      }
     })();
   </script>
-<link rel="icon" href="/amb/static/assets/simple-heads-2/boji-icon.svg" type="image/svg+xml" />
-  <link rel="apple-touch-icon" href="/amb/static/assets/simple-heads-2/boji-icon.png" />
+<link rel="icon" href="/amb/static/assets/boji-favicon-cat-v1.png" type="image/png" sizes="64x64" data-complete-icon="/amb/static/assets/boji-favicon-cat-done-v1.png" data-attention-icon="/amb/static/assets/boji-favicon-cat-attention-v1.png" />
   <script>
     // 首帧前解析主题（data-theme 总是 light/dark，CSS 只定义一份深色变量）、界面语言、外观偏好与平台。
     // 外观偏好的解析规则和 lib/prefs.js 的 apply() 一致，语言的和 lib/i18n.js 一致，改一处要两处一起改。
@@ -76,6 +86,7 @@
   <link rel="stylesheet" href="/amb/static/css/workbench.css" />
   <link rel="stylesheet" href="/amb/static/css/bot-identity.css" />
   <link rel="stylesheet" href="/amb/static/css/terminal.css" />
+  <link rel="stylesheet" href="/amb/static/css/workspace-shell.css" />
   <script type="importmap">
     { "imports": { "preact": "/amb/vendor/preact.mjs", "preact/hooks": "/amb/vendor/hooks.mjs", "htm": "/amb/vendor/htm.mjs", "three": "/amb/vendor/three.module.js", "three/addons/": "/amb/vendor/three/addons/" } }
   </script>
@@ -90,6 +101,7 @@
     @keyframes amb-boot-turn { to { transform: rotate(360deg); } }
     @media (prefers-reduced-motion: reduce) { .amb-boot-mark { animation: none; } }
   </style>
+  <script defer src="/amb/static/web-completion/entry.js"></script>
 </head>
 <body>
   <!-- This first-paint state does not depend on the module graph or an API request. -->

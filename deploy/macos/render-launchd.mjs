@@ -29,6 +29,8 @@ const env = {
   AMB_AGENT: process.env.AMB_AGENT || 'off',
   PATH: [path.dirname(process.execPath), '/usr/local/bin', '/opt/homebrew/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':'),
 };
+if (process.env.AMB_GPU_MONITOR === '1') env.AMB_GPU_MONITOR = '1';
+if (process.env.AMB_GPU_CACHE_DIR) env.AMB_GPU_CACHE_DIR = path.resolve(process.env.AMB_GPU_CACHE_DIR);
 if (process.env.AMB_MAGPIE_BIN) env.AMB_MAGPIE_BIN = path.resolve(process.env.AMB_MAGPIE_BIN);
 if (process.env.AMB_AGENT_ENGINE) env.AMB_AGENT_ENGINE = process.env.AMB_AGENT_ENGINE;
 const xml = value => '<string>' + value.replace(/[<>&]/g, char => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' })[char]) + '</string>';

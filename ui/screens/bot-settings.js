@@ -46,7 +46,12 @@ function BudgetRows({ bot, budget, account, onSaved, onOpenSettings }) {
   const [busy, setBusy] = useState(false);
   const [use, setUse] = useState(null);
   const signedIn = !!(account && account.state === "signed_in");
-  useEffect(() => setLimit(String(budget.limitUsd)), [budget.limitUsd]);
+  const lastLimit = useRef(budget.limitUsd);
+  useEffect(() => {
+    const previous = lastLimit.current;
+    lastLimit.current = budget.limitUsd;
+    setLimit(value => value === String(previous) ? String(budget.limitUsd) : value);
+  }, [budget.limitUsd]);
   useEffect(() => {
     if (!signedIn || !budget.enabled) return setUse(null);
     api("/account/budgets").then((r) => setUse(r.budgets[bot.id] || null)).catch(() => setUse(null));
@@ -120,7 +125,7 @@ export function BotSettingsScreen({ bot, section, models, modelsError, reloadMod
 
   const [imageError, setImageError] = useState("");
   const loadImageChoices = () => api("/media/models").then((r) => { setImageChoices(r.image || []); setImageError(r.error || ""); }).catch((e) => setImageError(e.message));
-  useEffect(() => { loadImageChoices(); }, [bot.id]);
+  useEffect(() => { loadImageChoices(); }, [bot.id, models]);
   const [name, setName] = useState(bot.name);
   const [prompt, setPrompt] = useState(bot.systemPrompt || "");
   const promptRef = useRef(null);
@@ -129,12 +134,22 @@ export function BotSettingsScreen({ bot, section, models, modelsError, reloadMod
   const [rules, setRules] = useState(null);
   const [newRule, setNewRule] = useState(false);
   const loadRules = () => api(`/rules?bot=${encodeURIComponent(bot.id)}`).then((x) => setRules(x.rules)).catch(() => setRules([]));
+  const lastBot = useRef(bot);
+  const settingsRevision = useRef(0);
   useEffect(() => {
-    setName(bot.name);
-    setPrompt(bot.systemPrompt || "");
-    api(`/bots/${bot.id}/settings`).then(setD).catch(failed);
-    loadRules();
-  }, [bot.id]);
+    const previous = lastBot.current;
+    lastBot.current = bot;
+    setName(value => value === previous.name ? bot.name : value);
+    setPrompt(value => value === (previous.systemPrompt || "") ? bot.systemPrompt || "" : value);
+  }, [bot]);
+  useEffect(() => {
+    const revision = ++settingsRevision.current;
+    api(`/bots/${bot.id}/settings`).then(next => {
+      if (revision === settingsRevision.current) setD(next);
+    }).catch(failed);
+    return () => { settingsRevision.current++; };
+  }, [bot.id, bot.updatedAt]);
+  useEffect(() => { loadRules(); }, [bot.id]);
   useEffect(() => autoGrow(promptRef.current, 320), [prompt, d]);
   useEffect(() => {
     if (section && d) requestAnimationFrame(() => document.getElementById(`bot-${section}`)?.scrollIntoView({ block: "center" }));
@@ -151,7 +166,9 @@ export function BotSettingsScreen({ bot, section, models, modelsError, reloadMod
   };
   const put = async (body) => {
     try {
-      setD(await api(`/bots/${bot.id}/settings`, { method: "PUT", body }));
+      const revision = ++settingsRevision.current;
+      const next = await api(`/bots/${bot.id}/settings`, { method: "PUT", body });
+      if (revision === settingsRevision.current) setD(next);
       saved();
     } catch (e) {
       failed(e);
@@ -178,7 +195,7 @@ export function BotSettingsScreen({ bot, section, models, modelsError, reloadMod
   const s = d && d.settings;
   const cu = d && d.computerUse;
   const codex = cu && cu.backends && cu.backends.find((b) => b.id === "codex");
-  return html`<section class="settings view" data-screen="bot-settings">
+  return html`<section class="settings view" data-screen="bot-settings" data-defer-update=${(name !== bot.name || prompt !== (bot.systemPrompt || "")) || undefined}>
     <div class="set-head">
       <button type="button" class="icon-btn set-back" aria-label=${t("botSettings.back")} title=${t("botSettings.backTitle")} onClick=${onBack}><${Icon} name="arrowLeft" size="md" /></button>
       <${BotAvatar} bot=${bot} char=${s && s.avatar} size=${36} cue=${hi} pokeable />

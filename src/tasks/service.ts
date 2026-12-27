@@ -1,4 +1,8 @@
-import type { SavedCompletion } from "../mobile/completion.js";
+import { ResearchJournal, evidenceFor, gates, gpuObjective, gpuPlan, reviewGap } from "./research.js";
+import type { GpuSnapshot } from "../web/gpu-monitor.js";
+import { GroupBackground, workerIds, type GroupGoal } from "./group-background.js";
+import { GroupWork } from "./group-work.js";
+import type { SavedCompletion } from "../notifications/web-completion.js";
 /**
  * 后台任务服务（设计文档第 1–3、9–11 节，3a 部分）：任务、run 与输入的唯一写入者。
  *
@@ -34,6 +38,7 @@ import type { SavedCompletion } from "../mobile/completion.js";
  *   任务的每次运行可以导出成 Markdown（export.ts）。
  */
 import crypto from "node:crypto";
+import type { TaskDispatch } from "../store/group-deliveries.js";
 import fs from "node:fs";
 import path from "node:path";
 import { needsPerson, type Delivery } from "../core/delivery.js";
@@ -49,6 +54,7 @@ import type { BotSettings } from "../agent/settings.js";
 import type { ApprovalRow, Conversation, InputKind, RuleKind, RuleMode, RuleRow, RuleTrigger, RunCause, RunInputRow, RunOutcome, RunRow, Store, TaskReport, TaskRow } from "../store/db.js";
 import type { AttentionItem } from "./attention.js";
 import { logger } from "../log.js";
+import { artifactName, collaborationFolder, receiptFor } from "../core/collaboration-protocol.js";
 import { localParts, systemTimeZone } from "../core/quiet.js";
 import {
   BUDGET_TOOL,
@@ -71,8 +77,7 @@ import { matchesFilter, type RuleEvent } from "./rule-events.js";
 import {
   MAX_RULES,
   RULE_APPROVAL_TTL_MS,
-  RULE_DENY,
-  RULE_DENY_PREFIX,
+  rulePolicy,
   RULE_FAILS_TO_PAUSE,
   RULE_FAILS_TO_SHOW,
   RULE_RUN_CAP_MS,
@@ -141,7 +146,7 @@ export interface TaskHost {
   /** 这个机器人的一个 run 结束了：代理进程完全空闲、开过的会话又多了，就换一个新的（host.ts restartIfStale） */
   runEnded?(botId: string): void;
   /** 3f：任务的会话在 DSH 里的记录占多大（字节；没有就是 0） */
-  sessionBytes?(botId: string, taskId: string): number;
+  sessionBytes?(botId: string, taskId: string): number | Promise<number>;
   /** 3f：删掉任务的会话记录（SDK 没有删会话的接口，宿主直接删目录）；会话还开在当前代理进程里时不删、返回 false，下次清理再删 */
   removeSessions?(botId: string, taskId: string): boolean;
 }
@@ -169,8 +174,10 @@ export interface TaskServiceOptions {
   retryDelaysMs?: number[];
   /** Quiet unfinished work is checked again without replaying its original input. */
   progressPollMs?: number;
+  gpuSnapshot?: (now: number) => GpuSnapshot | undefined;
   /** 任务有变化（阶段、进展）；规则有变化时是规则 id */
   onChange?: (taskId: string) => void;
+  allowCollaborationStart?: (task: TaskRow) => boolean;
   /** 规则：用主模型写那一句结果（检查用的是小模型）；没有就用检查时的草稿 */
   complete?: (botId: string, model: string, system: string, user: string) => Promise<string>;
   /** 新规则的时区（默认本机的） */
@@ -194,7 +201,7 @@ export interface TaskView {
   conversationId: string;
   channel: string;
   title: string;
-  stage: Stage;
+  stage: Stage & { signal?: "paused" | "queued" | "external" | "verify" };
   /** 最新进展：最近一次 Report 的那句话（给用户的，没有就是内部摘要的第一行） */
   latest: string;
   folder: string;
@@ -245,6 +252,13 @@ interface Live {
   turnErrorInfo?: unknown;
   progress?: boolean;
   progressChecks?: number;
+  external?: { since: number; due: number; ready: boolean };
+  externalMs?: number;
+  quietFailures?: number;
+  roomTurn?: number;
+  pendingSharedGoal?: boolean;
+  goalRetry?: NodeJS.Timeout;
+  goalPrompt?: { id: string; owner: string; revision: number };
   retries: number;
   /** 等着重试（出错后过一会儿接着做） */
   timer?: NodeJS.Timeout;
@@ -318,11 +332,14 @@ export function takeTaskNotes(store: Store, conversationId: string): string {
 }
 
 export class TaskService {
+  groupSend?: (group: string, bot: string, args: Record<string, unknown>, dispatch?: TaskDispatch) => { text?: string; error?: string };
+  pendingPeers?: (taskId: string) => { peer: string; assignment: string }[];
   /** runId → 在跑的 run */
   private live = new Map<string, Live>();
   /** 会话 id → 在跑的 run */
   private bySession = new Map<string, Live>();
   private started = false;
+  private collaborationOnly = false;
   private closing = false;
   /** 正在删除的机器人 */
   private dropped = new Set<string>();
@@ -338,12 +355,16 @@ export class TaskService {
   /** 每小时看一次保留与清理（3f） */
   private retainTimer: NodeJS.Timeout | undefined;
   /** 任务文件夹、会话记录有多大（详情每几秒取一次，不用每次都数一遍） */
-  private sizeCache = new Map<string, { at: number; v: { folder: number; sessions: number } }>();
+  private sizeCache = new Map<string, { expires: number; result: Promise<{ folder: number; sessions: number }> }>();
 
   /** 宿主的定时器：规则到点开 run（scheduler.ts） */
   readonly scheduler: Scheduler;
+  readonly groupBackground: GroupBackground;
+  readonly journal: ResearchJournal;
 
   constructor(private o: TaskServiceOptions) {
+    this.groupBackground = new GroupBackground(o.store);
+    this.journal = new ResearchJournal(o.store);
     // 进行中的任务：给微信留 1 条配额（聊天回复不会把它挤掉），续期提醒里也算"之后还要发的"
     o.delivery?.addReserver((p) => this.working(p.conversationId).length);
     // 推给用户、还没回答的提问（审批）：再留 1 条（设计第 6 节：任务、待答问题各占 1 条，一共最多 3 条）
@@ -372,13 +393,19 @@ export class TaskService {
    * 启动：上次没跑完的 run 记为 interrupted 并排恢复；结束了却没送出的结果补送、没问出去的问题补问；
    * 每个会话把该推的提问推出去；开始排队的 run
    */
-  start(): void {
+  start({ collaborationOnly = false }: { collaborationOnly?: boolean } = {}): void {
+    this.collaborationOnly = collaborationOnly;
     this.started = true;
     this.closing = false;
     this.unlisten ??= this.o.approvals?.listen((e) => this.onApproval(e));
     this.recover(undefined, tr("tasks.recoverAppRestart"));
-    for (const r of this.store.listRuns({ states: ["ended"] })) {
-      if (!r.taskId) continue;
+    clearInterval(this.capTimer);
+    this.capTimer = setInterval(() => this.checkCaps(), this.o.capCheckMs ?? 60_000);
+    this.capTimer.unref?.();
+    // Restored rows have no enrollment. Recover deliveries only for jobs created by this installation.
+    const ended = this.store.taskRunsToRecover(collaborationOnly);
+    for (const r of ended) {
+      if (!r.taskId || this.isCollaboration(r.taskId) || !this.allowsRun(r)) continue;
       if (!r.delivery && (r.outcome === "done" || r.outcome === "failed")) {
         const task = this.store.getTask(r.taskId);
         if (task) this.deliver(task, r.id, r.outcome, r.report, r.error);
@@ -395,10 +422,9 @@ export class TaskService {
     this.redeliverRules();
     this.pump();
     // 定时器最后开：应用没开时错过的规则，宽限期内的补跑一次，更早的记为跳过
+    this.groupBackground.flush(this.o.onSavedCompletion);
     this.scheduler.start();
-    clearInterval(this.capTimer);
-    this.capTimer = setInterval(() => this.checkCaps(), this.o.capCheckMs ?? 60_000);
-    this.capTimer.unref?.();
+    if (collaborationOnly) return; // Never sweep a restored archive or start other channels.
     // 保留与清理：启动时看一次（应用关着的这些天也算），之后每小时一次
     this.retain();
     clearInterval(this.retainTimer);
@@ -418,6 +444,7 @@ export class TaskService {
     this.unlisten = undefined;
     for (const l of this.live.values()) {
       clearTimeout(l.timer);
+      clearTimeout(l.goalRetry);
       clearTimeout(l.capTimer);
       try {
         this.store.updateRun(l.runId, { activity: JSON.stringify(l.activity.steps), tokensIn: l.tokensIn, tokensOut: l.tokensOut, costUsd: l.costUsd });
@@ -453,23 +480,34 @@ export class TaskService {
    */
   private recover(botId: string | undefined, why: string, deviceOffline=false): void {
     for (const run of this.store.listRuns({ botId, states: ["running", "settling"] })) {
+      if (!this.allowsRun(run)) continue;
       const l = this.live.get(run.id);
       const steps: ActivityStep[] = l ? l.activity.steps : parseSteps(this.store.getRun(run.id)?.activity);
       if (l) this.forget(l);
+      else this.cancelRunRequests(run.id);
       this.store.updateRun(run.id, { state: "ended", outcome: "interrupted", endedAt: this.now(), error: why, ...(l ? { activity: JSON.stringify(steps), tokensIn: l.tokensIn, tokensOut: l.tokensOut, costUsd: l.costUsd } : {}) });
+      const owner = run.ruleId ? this.store.getRule(run.ruleId) : this.store.getTask(run.taskId);
+      // A terminal task report is provisional until the executor has confirmed settlement.
+      if (owner && this.groupBackground.allowed(owner) && (run.report?.state === 'failed' || (run.ruleId && run.report?.state === 'done'))) {
+        const outcome=run.report.state;
+        this.store.updateRun(run.id,{outcome,error:'',report:run.report});
+        if (run.ruleId) this.afterRuleRun(owner as RuleRow,run.id,run.mode==='observe'?'observe':'act',outcome,run.report,'');
+        else this.deliver(owner as TaskRow, run.id, outcome, run.report, '');
+        continue;
+      }
       if (run.ruleId) {
         this.recoverRule(run);
         continue;
       }
       const task = run.taskId ? this.store.getTask(run.taskId) : undefined;
-      // 这一轮在等的批准随它没了（DSH 那次调用不在了）：恢复后代理需要的话再问
-      for (const a of run.taskId ? (this.o.approvals?.pendingForTask(run.taskId) ?? []) : []) if (a.blocking) this.o.approvals!.cancel(a.id, "interrupted");
       if (!task || task.endedAt) continue;
+      // The stage may already have submitted external work. Never replay it after interruption.
+      if (this.isCollaboration(task.id)) { this.changed(task.id); continue; }
       // Process exits must share a bounded recovery chain instead of resetting
       // the retry count in a newly-created run on every crash.
       if(botId&&!deviceOffline){
         let failures=0;
-        for(const previous of this.store.listRuns({taskId:task.id}).slice().reverse()){
+        for (const previous of this.store.listRuns({ taskId: task.id, newestFirst: true, limit: this.delays.length + 1 })) {
           if(previous.outcome!=="interrupted"||previous.report?.state==="progress")break;
           failures++;if(previous.cause!=="recover")break;
         }
@@ -493,54 +531,128 @@ export class TaskService {
   // ---------- 建任务、追加、停止 ----------
 
   /** 新任务（聊天代理的 task_start）：用户原话、说明、最近的对话、附件和记忆快照作为第一条输入，排进队列 */
-  create(o: { botId: string; conversationId: string; title: string; brief: string; budgetUsd?: number; anytime?: boolean }): { task?: TaskRow; error?: string } {
+  /** Only the group controller can create a stage. Commit the task and its input together. */
+  createCollaborationStage(o: { taskId: string; conversationId: string; title: string; brief: string }): { task?: TaskRow; error?: string } {
+    const step = this.store.collaboration.step(o.taskId), job = step && this.store.collaboration.get(step.collaborationId);
+    const conv = this.store.getConversation(o.conversationId);
+    const source = job && this.store.getMessage(job.sourceId);
+    if (!step || step.settled || !job || job.status !== "active" || !source || source.groupCollaborationId !== job.id ||
+      conv?.botId !== step.botId || conv.channel !== "web" || conv.kind !== "group" || conv.peerId !== source.conversationId) {
+      return { error: "协作阶段和群消息不匹配" };
+    }
+    const existing = this.store.getTask(o.taskId);
+    if (existing) return { task: existing };
+    return this.create({ ...o, botId: step.botId }, { taskId: o.taskId, origin: source });
+  }
+
+  private isCollaboration(taskId: string): boolean { return taskId.startsWith("t_gc_") && !!this.store.collaboration.step(taskId); }
+  private allowsRun(run: Pick<RunRow, 'taskId' | 'ruleId'>): boolean {
+    if (!this.collaborationOnly || this.isCollaboration(run.taskId)) return true;
+    return this.groupBackground.allowed(run.taskId ? this.store.getTask(run.taskId) : this.store.getRule(run.ruleId));
+  }
+  private schedulingRules(): RuleRow[] { return this.collaborationOnly ? this.groupBackground.rules() : this.store.listRules(); }
+  private groupCheck(rule: RuleRow): boolean {
+    return rule.kind==='check' && rule.mode==='act' && rule.trigger.kind==='schedule' && rule.trigger.schedule.kind==='once' && this.groupBackground.allowed(rule);
+  }
+
+  /** Attach to an existing coordinator without replaying its completed batch or answering any open question. */
+  trackGroupGoal(taskId: string, goal: GroupGoal, note = ""): { text?: string; error?: string } {
+    const task = this.store.getTask(taskId);
+    const conv = task && this.store.getConversation(task.conversationId);
+    if (!task || !conv || !this.groupBackground.allowed(task) || (task.endedAt && task.endReason !== "done")) {
+      return { error: "Choose an existing group task that has not been stopped or archived." };
+    }
+    const error = this.groupBackground.validateGoal(conv, goal, taskId);
+    if (error) return { error };
+    goal = { ...goal, watch: workerIds(goal.watch).join(",") };
+    const current = this.groupBackground.goal(taskId);
+    if (current?.source === goal.source && current.objective === goal.objective && current.watch === goal.watch) {
+      return { text: `Continuous goal already registered on ${taskId}.` };
+    }
+    const run = this.store.latestRun(taskId);
+    const live = this.liveOf(taskId);
+    if (!run || live?.final || (run.state === "ended" && run.outcome !== "done") || this.o.approvals?.pendingForTask(taskId).length) {
+      return { error: "Check the current task state and resolve any pending question before assigning a goal." };
+    }
+    this.groupBackground.atomic(() => {
+      this.groupBackground.bindGoal(taskId, goal);
+      // A closed batch has no outstanding replies. Use the new human post for subsequent assignments.
+      if (run.state === "ended") this.groupBackground.rebindSource(taskId, goal.source);
+      this.addInput(taskId, "note", ["[持续目标已登记] 请根据本轮总目标接续原任务，先核实已完成和在途的工作。", note.trim()].filter(Boolean).join("\n"), false);
+      if (run.state === "ended") {
+        this.store.updateTask(taskId, { endedAt: 0, endReason: "", updatedAt: this.now() });
+        this.enqueue(task, "followup");
+      }
+    });
+    if (live) this.wakeForNote(taskId);
+    for (const id of workerIds(goal.watch)) this.notifyWorker(id);
+    this.changed(taskId);
+    this.pump();
+    return { text: `Registered continuous goal on ${taskId}. Check task_list for its status. Reuse this coordinator.` };
+  }
+
+  create(o: { botId: string; conversationId: string; title: string; brief: string; budgetUsd?: number; anytime?: boolean; goal?: GroupGoal },
+    collaboration?: { taskId: string; origin: NonNullable<ReturnType<Store["getMessage"]>> }): { task?: TaskRow; error?: string } {
     const conv = this.store.getConversation(o.conversationId);
     const bot = this.store.getBot(o.botId);
-    if (!conv || !bot) return { error: "conversation not found" };
+    if (!conv || !bot || conv.botId !== bot.id) return { error: "conversation not found" };
+    const groupJob = this.groupBackground.member(conv,bot.id);
+    if (o.goal) {
+      const error = this.groupBackground.validateGoal(conv, o.goal);
+      if (error || collaboration) return { error: error ?? "Collaboration stages have their own controller." };
+    }
+    if ((conv.kind === 'group' && conv.channel === 'web' && !groupJob) || (this.collaborationOnly && !collaboration && !groupJob)) return { error: "恢复模式仅允许当前群成员新建群后台任务。" };
     const title = clip(oneLine(o.title), 40);
     if (!title) return { error: "title is required" };
-    const working = this.store.listTasks({ botId: o.botId, open: true, limit: 500 }).filter((t) => this.stage(t).group === "working").length;
+    const working = this.store.listTasks({ botId: o.botId, open: true, limit: 500 }).filter((t) => (!this.collaborationOnly || this.isCollaboration(t.id) || this.groupBackground.allowed(t)) && this.stage(t).group === "working").length;
     if (working >= MAX_WORKING_TASKS) return { error: `This bot already has ${working} background tasks running; finish or stop one first (the user can send /tasks).` };
-    const msgs = this.store.listMessages(conv.id, 40);
+    const msgs = collaboration ? [] : this.store.listMessages(conv.id, 40);
     const at = msgs.findLastIndex((m) => m.role === "user");
-    const origin = at >= 0 ? msgs[at] : undefined;
+    const origin = collaboration?.origin ?? (at >= 0 ? msgs[at] : undefined);
     const recent = msgs
       .slice(0, Math.max(0, at))
       .filter((m) => m.role === "user" || m.role === "assistant")
       .slice(-6)
       .map((m) => ({ role: m.role as "user" | "assistant", text: m.content }));
-    const id = `t_${hex(6)}`;
+    const id = collaboration?.taskId ?? `t_${hex(6)}`;
     const now = this.now();
-    const folder = `tasks/${slugOf(title)}-${id.slice(2, 8)}`;
+    const folder = collaboration ? collaborationFolder(id) : `tasks/${slugOf(title)}-${id.slice(2, 8)}`;
     const st = this.o.host.settings(o.botId);
-    const task = this.store.insertTask({
-      id,
-      botId: o.botId,
-      conversationId: conv.id,
-      originMessageId: origin?.id ?? 0,
-      originRef: conv.channel === "feishu" ? replyHandle(this.store, conv.id).messageId ?? "" : "",
-      title,
-      brief: clip(o.brief.trim(), 1500),
-      sessionId: `task-${id}`,
-      folder,
-      model: conv.model || bot.defaultModel || this.o.defaultModel?.() || "",
-      permission: st.permission,
-      budgetUsd: o.budgetUsd && o.budgetUsd > 0 ? Math.min(o.budgetUsd, 100) : TASK_BUDGET_USD,
-      anytime: !!o.anytime,
-      createdAt: now,
-      updatedAt: now,
-    });
-    const text = taskBrief({
-      title,
-      original: origin?.content ?? o.brief,
-      brief: o.brief,
-      recent,
-      attachments: attachmentsOf(origin?.content ?? ""),
-      memory: st.memory.enabled ? this.o.host.memoryPrefix(o.botId, conv.id) : undefined,
-      folder,
-    });
-    this.addInput(task.id, "brief", text, true);
-    this.enqueue(task, "launch");
+    const save = () => {
+      const task = this.store.insertTask({
+        id,
+        botId: o.botId,
+        conversationId: conv.id,
+        originMessageId: origin?.id ?? 0,
+        originRef: conv.channel === "feishu" ? replyHandle(this.store, conv.id).messageId ?? "" : "",
+        title,
+        brief: clip(o.brief.trim(), 1500),
+        sessionId: `task-${id}`,
+        folder,
+        model: conv.model || bot.defaultModel || this.o.defaultModel?.() || "",
+        permission: st.permission,
+        budgetUsd: o.budgetUsd && o.budgetUsd > 0 ? Math.min(o.budgetUsd, 100) : TASK_BUDGET_USD,
+        anytime: !!o.anytime,
+        createdAt: now,
+        updatedAt: now,
+      });
+      const text = collaboration ? `[群聊协作阶段]\n任务目录：${folder}\n\n${o.brief}` : taskBrief({
+        title,
+        original: origin?.content ?? o.brief,
+        brief: o.brief,
+        recent,
+        attachments: attachmentsOf(origin?.content ?? ""),
+        memory: st.memory.enabled ? this.o.host.memoryPrefix(o.botId, conv.id) : undefined,
+        folder,
+      });
+      if (groupJob && !collaboration) this.groupBackground.enroll(task.id,conv);
+      if (o.goal) this.groupBackground.bindGoal(task.id, o.goal);
+      this.addInput(task.id, "brief", text, true);
+      this.enqueue(task, "launch");
+      return task;
+    };
+    const task = collaboration ? this.store.collaboration.atomic(save) : groupJob ? this.groupBackground.atomic(save) : save();
+    for (const id of workerIds(o.goal?.watch ?? "")) this.notifyWorker(id);
     log.info("background task created", { bot: o.botId, task: id, conversationId: conv.id });
     this.changed(id);
     this.pump();
@@ -554,6 +666,7 @@ export class TaskService {
   async message(taskId: string, text: string): Promise<{ how?: "steered" | "sent" | "queued" | "resumed" | "answered"; error?: string }> {
     const task = this.store.getTask(taskId);
     if (!task) return { error: "task not found" };
+    if (this.isCollaboration(taskId)) return { error: "请在原群聊发起新的协作任务，避免重复执行旧阶段。" };
     if (task.endReason === "stopped") return { error: tr("tasks.stoppedNoFollowup", { title: task.title }) };
     if (task.endReason === "archived") return { error: tr("tasks.archivedNoFollowup", { title: task.title }) };
     // 任务在等用户回答：这句话就是回答（回答成为它的新输入，见 onApproval）
@@ -567,6 +680,7 @@ export class TaskService {
   async retry(taskId: string): Promise<{ how?: "steered" | "sent" | "queued" | "resumed"; error?: string }> {
     const task = this.store.getTask(taskId);
     if (!task) return { error: "task not found" };
+    if (this.isCollaboration(taskId)) return { error: "请在原群聊发起新的协作任务，避免重复执行旧阶段。" };
     if (task.endReason === "stopped") return { error: tr("tasks.stoppedShort", { title: task.title }) };
     if (task.endReason === "archived") return { error: tr("tasks.archivedNoFollowup", { title: task.title }) };
     const last = this.store.latestRun(task.id);
@@ -582,6 +696,10 @@ export class TaskService {
   private async wake(task: TaskRow, input: RunInputRow, cause: RunCause): Promise<"steered" | "sent" | "queued" | "resumed"> {
     const l = this.liveOf(task.id);
     if (l) {
+      if (l.external) {
+        this.requestSlot(l);
+        return l.external ? "queued" : "sent";
+      }
       if (l.busy && !l.starting && (await this.o.host.steer(l.botId, l.sessionId, input.id, input.text).catch(() => false))) {
         this.store.updateInput(input.id, { runId: l.runId, messageId: input.id, deliveredAt: this.now(), ...(l.seen.has(input.id) ? { takenAt: this.now() } : {}) });
         this.reopen(l);
@@ -610,6 +728,14 @@ export class TaskService {
     if (!task || task.endReason === "stopped") return false;
     const now = this.now();
     this.store.updateTask(taskId, { endedAt: now, endReason: "stopped", stoppedBy: by, updatedAt: now });
+    this.groupBackground.closeGoal(taskId);
+    for (const owner of this.groupBackground.watchers(taskId)) {
+      const lead = this.store.getTask(owner);
+      if (!lead || lead.endedAt) continue;
+      this.addInput(owner, "note", "[执行器已停止] " + taskId + " 已手动停止。保留目标，待重新关联。禁止重启该实验。", false);
+      this.wakeForNote(owner);
+      this.changed(owner);
+    }
     for (const r of this.store.listRuns({ taskId, states: ["queued"] })) this.store.updateRun(r.id, { state: "ended", outcome: "stopped", endedAt: now });
     // 它在等的提问、审批作废（"需要你"里随之消失，同一会话的下一个提问可以推了）
     for (const a of this.o.approvals?.pendingForTask(taskId) ?? []) this.o.approvals!.cancel(a.id, "stopped");
@@ -700,23 +826,60 @@ export class TaskService {
     if (!this.started || this.closing) return;
     const queued = this.store
       .listRuns({ states: ["queued"] })
-      .filter((r) => (r.taskId || (r.ruleId && !this.skipStale(r))) && !this.dropped.has(r.botId) && this.o.host.ready?.(r.botId)!==false && !this.heldByPause(r) && !this.heldByReserve(r));
-    if (!queued.length) return;
-    // 等批准的 run 让出名额（DSH 那次调用照样等着，批了就接着做）
-    const blocked = new Set((this.o.approvals?.pendingAll() ?? []).filter((a) => a.taskId && a.blocking && a.kind === "approval").map((a) => a.taskId));
-    const running = this.store.listRuns({ states: ["running", "settling"] }).filter((r) => !blocked.has(r.taskId));
+      .filter((r) => this.allowsRun(r) && (r.taskId || (r.ruleId && !this.skipStale(r))) && !this.dropped.has(r.botId) && this.o.host.ready?.(r.botId)!==false && !this.heldByPause(r) && !this.heldByReserve(r));
+    const blocked = this.tasksAwaitingApproval();
+    const candidates = queued.map(r => ({ id: r.id, botId: r.botId, priority: priorityOf(r.cause), queuedAt: r.queuedAt }));
+    for (const l of this.live.values()) {
+      if (!l.external?.ready || l.halted || blocked.has(l.taskId) || this.dropped.has(l.botId)
+        || this.paused(l.botId) || this.reserve(l.botId) || this.o.host.ready?.(l.botId) === false) continue;
+      const person = this.inputsOf(l).some(i => !i.deliveredAt && i.fromPerson);
+      candidates.push({ id: l.runId, botId: l.botId, priority: person ? "person" : "recover", queuedAt: l.external.due });
+    }
+    if (!candidates.length) return;
+    const running = this.store.listRuns({ states: ["running", "settling"] })
+      .filter(r => this.allowsRun(r) && !blocked.has(r.taskId) && !this.live.get(r.id)?.external);
     const picks = pickRuns(
-      queued.map((r) => ({ id: r.id, botId: r.botId, priority: priorityOf(r.cause), queuedAt: r.queuedAt })),
+      candidates,
       running,
       { perBot: (b) => this.slots(b), global: this.o.maxBackground ?? DEFAULT_MAX_BACKGROUND },
     );
-    for (const p of picks) void this.startRun(p.id);
+    for (const p of picks) {
+      const l = this.live.get(p.id);
+      if (!l?.external) {
+        void this.startRun(p.id);
+        continue;
+      }
+      this.leaveWait(l);
+      const inputs = this.inputsOf(l).filter(i => !i.deliveredAt);
+      if (!inputs.length) inputs.push(this.inputFor(l, "note",
+        "Check the latest external receipt first; reuse the existing executor and do not duplicate a submission or controller. If still waiting, report progress. Report done only after verification."));
+      void this.deliver_(l, inputs);
+      this.changed(l.taskId);
+    }
+  }
+
+  private requestSlot(l: Live): void {
+    if (!l.external || this.live.get(l.runId) !== l || this.closing) return;
+    clearTimeout(l.timer);
+    l.timer = undefined;
+    if (!l.external.ready) {
+      l.external.ready = true;
+      l.external.due = this.now();
+      this.changed(l.taskId);
+    }
+    this.pump();
+  }
+
+  private leaveWait(l: Live): void {
+    if (!l.external) return;
+    l.externalMs = (l.externalMs ?? 0) + Math.max(0, this.now() - l.external.since);
+    l.external = undefined;
   }
 
   /** 开始一个 run：先同步占住名额，再把没被会话收下的输入（恢复说明在最前）交给会话 */
   private async startRun(runId: string): Promise<void> {
     const run = this.store.getRun(runId);
-    if (!run || run.state !== "queued") return;
+    if (!run || run.state !== "queued" || !this.allowsRun(run)) return;
     if (run.ruleId) return this.startRuleRun(run);
     const task = this.store.getTask(run.taskId);
     const now = this.now();
@@ -724,11 +887,15 @@ export class TaskService {
       this.store.updateRun(runId, { state: "ended", outcome: "stopped", endedAt: now });
       return;
     }
+    if (this.isCollaboration(task.id) && !this.o.allowCollaborationStart?.(task)) {
+      await this.stopTask(task.id, "group-collaboration");
+      return;
+    }
     // 预算已经用完（预算用完后又来了回答、追加）：不交给会话，输入留着，再问一次要不要加预算
     if (task.spentUsd >= task.budgetUsd) {
       this.store.updateRun(runId, { state: "ended", outcome: "budget", startedAt: now, endedAt: now, sessionId: task.sessionId });
       log.info("background task is over its budget; asking before it continues", { task: task.id, run: runId });
-      this.askBudget(task, runId);
+      if (!this.isCollaboration(task.id)) this.askBudget(task, runId);
       this.changed(task.id);
       return;
     }
@@ -772,14 +939,25 @@ export class TaskService {
     // 规则的 run：每次一个新会话，工作目录和模型在开始时定好
     const task = l.ruleId ? undefined : this.store.getTask(l.taskId);
     if (!task && !l.ruleId) return;
+    if (task && this.groupBackground.goal(task.id) && this.paused(task.botId)) {
+      if (!this.queuedRun(task.id)) this.enqueue(task, "recover");
+      return this.end(l, "interrupted", undefined, "后台已暂停，恢复后继续复核目标。");
+    }
+    if (task && this.isCollaboration(task.id) && !this.o.allowCollaborationStart?.(task)) {
+      // A stopped relay may accept a late result from a busy turn, but must not
+      // send another check-in to the bot once the current turn has gone idle.
+      return this.end(l, "stopped");
+    }
     l.starting = true;
     if (l.settling) {
       // 收尾中又有输入（回答、追加）：又在跑了
       l.settling = false;
       this.store.updateRun(l.runId, { state: "running" });
     }
-    if (inputs.some((i) => i.fromPerson)) this.reopen(l);
-    const text = inputs.map((i) => i.text).join("\n\n");
+    if (inputs.some(i => i.fromPerson || (l.final && i.kind === "note"))) this.reopen(l);
+    const link = task && this.groupBackground.link(task.id);
+    const shared = link && this.sharedGoal(l.taskId);
+    const text = inputs.map((i) => i.text).join("\n\n") + this.groupTaskInstructions(l);
     const folder = task ? path.join(this.o.host.workspace(task.botId), task.folder) : l.folder;
     const model = task ? this.modelOf(task) : l.model;
     try {
@@ -788,9 +966,9 @@ export class TaskService {
         fs.mkdirSync(folder, { recursive: true });
         id = await this.o.host.prompt(l.botId, { sessionId: l.sessionId, folder, model, text, resume: task ? this.store.taskPrompted(task.id) : false });
       } catch (e) {
-        if (!(e instanceof ResumeFailed) || !task) throw e;
+        if (!(e instanceof ResumeFailed) || !task || this.isCollaboration(task.id)) throw e;
         // 会话记录恢复不了：换一个新会话，从宿主记下的任务重新交代
-        const n = this.store.listRuns({ taskId: task.id }).length + 1;
+        const n = this.store.countTaskRuns(task.id) + 1;
         const sessionId = `task-${task.id}-${n}`;
         log.warn("task session could not be resumed; starting a new one", { task: task.id, sessionId, message: e.message.slice(0, 200) });
         this.bySession.delete(l.sessionId);
@@ -810,6 +988,10 @@ export class TaskService {
         return;
       }
       const at = this.now();
+      if (link && shared) {
+        l.goalPrompt = { id, ...link };
+        if (l.seen.has(id)) this.confirmGoal(l, id);
+      }
       for (const i of inputs) {
         this.store.updateInput(i.id, { runId: l.runId, messageId: id, deliveredAt: at });
         if (l.seen.has(id)) this.store.updateInput(i.id, { takenAt: at });
@@ -819,7 +1001,7 @@ export class TaskService {
       if (this.live.get(l.runId) !== l) return;
       log.warn("could not hand the task its input", { task: l.taskId, message: msg.slice(0, 300) });
       l.starting = false;
-      if (this.o.host.available && l.retries < this.delays.length) {
+      if (!this.isCollaboration(l.taskId) && this.o.host.available && l.retries < this.delays.length) {
         const delay = this.delays[l.retries++];
         l.timer = setTimeout(() => {
           l.timer = undefined;
@@ -888,7 +1070,9 @@ export class TaskService {
     if (n.method === "session.status") {
       if (p.status === "running") {
         clearTimeout(l.timer);l.timer = undefined;
+        this.leaveWait(l);
         l.busy = true;
+        if (l.pendingSharedGoal) this.notifyWorker(l.taskId);
         if (l.settling) {
           // 后台命令结束，代理被叫醒：还是这个 run
           l.settling = false;
@@ -908,6 +1092,7 @@ export class TaskService {
     if (type === "user/message" && data.id) {
       const id = String(data.id);
       l.seen.add(id);
+      this.confirmGoal(l, id);
       const took = l.ruleId ? this.store.takeRunInputs(l.runId, id, this.now()) : this.store.takeInputs(l.taskId, id, this.now());
       if (took) this.changed(l.taskId || l.ruleId);
     } else if (type === "turn/start") { l.turnError = undefined; l.turnErrorInfo = undefined; l.progress = false; }
@@ -997,7 +1182,7 @@ export class TaskService {
       log.warn("background task paused: the bot's budget is kept for chat", { task: l.taskId, run: l.runId });
       this.end(l, "interrupted", undefined, RUN_ERROR.reserve);
       const task = this.store.getTask(l.taskId);
-      if (task && !task.endedAt) {
+      if (task && !task.endedAt && !this.isCollaboration(task.id)) {
         this.addInput(task.id, "recovery", resumeNote("reserve", jobs), false);
         if (!this.queuedRun(task.id)) this.enqueue(task, "recover");
         this.changed(task.id);
@@ -1070,7 +1255,7 @@ export class TaskService {
       if (l.ruleId || l.final || this.live.get(l.runId) !== l) continue;
       const run = this.store.getRun(l.runId);
       if (!run?.startedAt) continue;
-      if (now - run.startedAt - this.waitedMs(l.runId, now) >= cap) this.halt(l, "cap");
+      if (!l.external && now - run.startedAt - this.waitedMs(l.runId, now) - (l.externalMs ?? 0) >= cap) this.halt(l, "cap");
     }
   }
 
@@ -1096,8 +1281,9 @@ export class TaskService {
 
   /** 定时器下次醒来：最早该跑的规则；有规则因为本月预算暂停着，还有下个月 1 号（到时自动恢复） */
   private nextWake(): number {
-    const due = this.store.nextRuleDue();
-    if (!this.store.listRules().some((r) => r.pausedReason === "budget")) return due;
+    const rules=this.schedulingRules();
+    const due = this.collaborationOnly ? rules.reduce((t,r)=>r.mode!=='off' && !r.pausedReason && r.nextRunAt>0 && (!t || r.nextRunAt<t) ? r.nextRunAt : t, 0) : this.store.nextRuleDue();
+    if (!rules.some((r) => r.pausedReason === "budget")) return due;
     const month = this.monthStart(this.now(), true);
     return due ? Math.min(due, month) : month;
   }
@@ -1107,7 +1293,7 @@ export class TaskService {
    * 没有就结束这个 run，有就收尾（settling），等插件报 task-settled。
    */
   private async checkSettle(l: Live): Promise<void> {
-    if (l.busy || l.starting || l.checking || l.timer || this.closing || this.live.get(l.runId) !== l) return;
+    if (l.external || l.busy || l.starting || l.checking || l.timer || this.closing || this.live.get(l.runId) !== l) return;
     const open = this.inputsOf(l);
     if (open.some((i) => i.deliveredAt && i.runId === l.runId)) return;
     const waiting = open.filter((i) => !i.deliveredAt);
@@ -1116,8 +1302,28 @@ export class TaskService {
     let q: { quiet: boolean; jobs?: string[] };
     try {
       q = await this.o.host.quiet(l.botId, l.sessionId);
+      if (typeof q?.quiet !== "boolean" || (q.quiet && q.jobs?.length)) throw new Error("Missing settlement status");
+      l.quietFailures = 0;
     } catch {
-      q = { quiet: true };
+      if (this.closing || this.live.get(l.runId) !== l || l.busy || l.starting) return;
+      if (this.isCollaboration(l.taskId)) {
+        this.end(l, "interrupted", undefined, "协作阶段的执行状态待核实，未重跑。");
+        return;
+      }
+      const attempt = l.quietFailures ?? 0;
+      if (attempt >= Math.min(3, this.delays.length)) {
+        return this.end(l, "failed", undefined, "执行状态待核实，连接恢复后请核对原作业。");
+      }
+      l.quietFailures = attempt + 1;
+      l.settling = true;
+      this.store.updateRun(l.runId, { state: "settling" });
+      l.timer = setTimeout(() => {
+        l.timer = undefined;
+        void this.checkSettle(l);
+      }, this.delays[attempt]);
+      l.timer.unref?.();
+      this.changed(l.taskId || l.ruleId);
+      return;
     } finally {
       l.checking = false;
     }
@@ -1134,7 +1340,7 @@ export class TaskService {
   /** 插件：收尾中的会话安静下来了（后台命令、子代理都结束了，或者收尾超时被停掉了） */
   settled(b: any): { ok: true } {
     const l = this.bySession.get(String(b?.sessionId ?? ""));
-    if (!l || l.busy || l.starting || l.checking) return { ok: true };
+    if (!l || l.external || l.busy || l.starting || l.checking || (b.botId && b.botId !== l.botId)) return { ok: true };
     const open = this.inputsOf(l);
     if (open.some((i) => i.deliveredAt && i.runId === l.runId)) return { ok: true };
     // 收尾时来了还没交出去的输入（回答、追加）：交给会话，接着做，不结束
@@ -1144,7 +1350,14 @@ export class TaskService {
       return { ok: true };
     }
     const killed = Array.isArray(b?.killedJobs) ? b.killedJobs.map(String) : [];
-    if (killed.length) log.info("task settling timed out; background jobs were stopped", { task: l.taskId || l.ruleId, jobs: killed });
+    if (this.isCollaboration(l.taskId)) {
+      if (b?.botId !== l.botId) return { ok: true };
+      if (killed.length) { this.end(l, "interrupted", undefined, "协作阶段的后台命令没有正常结束。"); return { ok: true }; }
+    }
+    if (killed.length) {
+      this.end(l, "failed", undefined, "后台命令已超时停止，请核实作业结果。");
+      return { ok: true };
+    }
     this.finish(l);
     return { ok: true };
   }
@@ -1154,22 +1367,55 @@ export class TaskService {
    */
   private finish(l: Live): void {
     if (this.live.get(l.runId) !== l) return;
+    const collaboration = this.isCollaboration(l.taskId);
+    const link = this.groupBackground.link(l.taskId);
+    // A worker finishing an already running batch can forward that receipt. A revised
+    // assignment must be read before its old result can close the worker.
+    if (link && !link.confirmed && (!l.final || (l.final.state === "done" &&
+        (link.revision > 1 || !reviewGap("", l.final.summary, []))))
+        && !this.paused(l.botId) && !this.o.approvals?.pendingForTask(l.taskId).length && this.sharedGoal(l.taskId)) {
+      this.reopen(l);
+      return void this.deliver_(l, [this.inputFor(l, "note", "复核最新目标和在途作业，先报告差异，勿重跑已完成的批次。")]);
+    }
+    if (l.final?.state === "done" && !l.turnError) {
+      const goal = this.groupBackground.goal(l.taskId);
+      if (goal && !this.workerStatus(goal).settled) {
+        this.reopen(l);
+        return void this.deliver_(l, [this.inputFor(l, "note", "执行器状态在验收期间发生变化。请核查最新回执，保留原目标。")]);
+      }
+    }
+    if (l.final?.state === "done" && l.turnError) {
+      this.reopen(l);
+      this.store.updateRun(l.runId, { state: "running", error: "回执后连接中断，等待核验。" });
+    }
+    if (collaboration && l.turnError) return this.end(l, "interrupted", undefined, "协作阶段执行中断；请核实原任务是否还在运行。");
     if (l.final) return this.end(l, l.final.state === "done" ? "done" : l.final.state === "needs_you" ? "needs_you" : "failed", l.final);
     if (l.timer) return;
     const contextOverflow=/contextWindowExceeded|context[_ ]length[_ ]exceeded|maximum context length/i.test(JSON.stringify(l.turnErrorInfo)+' '+l.turnError);
     if (l.turnError && !contextOverflow && permanentModelFailure(l.turnErrorInfo ?? l.turnError)) {
       return this.end(l, "failed", undefined, l.turnError);
     }
+    if (!l.turnError && l.progress && l.ruleId) {
+      const rule=this.store.getRule(l.ruleId), run=this.store.getRun(l.runId);
+      if (rule && run?.report?.state==='progress' && this.groupCheck(rule) && rule.version===run.ruleVersion && !rule.pausedReason) {
+        this.groupBackground.atomic(()=>{
+          this.store.updateRule(rule.id,{nextRunAt:this.now()+5*60_000});
+          this.store.updateRun(run.id,{state:'ended',outcome:'done',endedAt:this.now(),report:run.report,activity:JSON.stringify(l.activity.steps),tokensIn:l.tokensIn,tokensOut:l.tokensOut,costUsd:l.costUsd});
+        });
+        this.forget(l); this.afterRuleRun(rule,run.id,l.mode,'done',undefined,''); this.changed(rule.id); this.o.host.runEnded?.(l.botId); this.scheduler.wake(); return;
+      }
+    }
     if (!l.turnError && l.progress && !l.ruleId) {
       l.progress = false;l.retries = 0;l.nudged = false;
       const delay = Math.min(300_000, (this.o.progressPollMs ?? 60_000) * Math.max(1, Math.min(5, l.progressChecks = (l.progressChecks ?? 0) + 1)));
-      l.timer = setTimeout(() => {
-        l.timer = undefined;
-        if (this.live.get(l.runId) !== l || this.closing) return;
-        void this.deliver_(l, [this.inputFor(l, "note", "Your progress report confirms this task is unfinished. Continue from the existing journal and task state. Check the current external receipt before taking another action; reuse the existing executor and do not duplicate a submission or controller. If still waiting, report progress again. Report done only when the requested goal is verified, or needs_you with the concrete prerequisite if genuinely blocked.")]);
-      }, delay);l.timer.unref?.();
+      const since = this.now();
+      l.external = { since, due: since + delay, ready: false };
+      l.timer = setTimeout(() => this.requestSlot(l), delay);
+      l.timer.unref?.();
+      this.pump();
       this.changed(l.taskId);return;
     }
+    if (collaboration) return this.end(l, "failed", undefined, "未收到有效的阶段回执；未派发下一阶段。");
     if (!l.turnError && !l.nudged) {
       l.nudged = true;
       void this.deliver_(l, [this.inputFor(l, "nudge", l.ruleId ? RULE_NUDGE : NUDGE)]);
@@ -1201,16 +1447,20 @@ export class TaskService {
     if (l.ruleId) return this.endRule(l, outcome, report, error);
     this.forget(l);
     const now = this.now();
-    this.store.updateRun(l.runId, { state: "ended", outcome, report, error, endedAt: now, activity: JSON.stringify(l.activity.steps), tokensIn: l.tokensIn, tokensOut: l.tokensOut, costUsd: l.costUsd });
     const task = this.store.getTask(l.taskId);
-    if (task && outcome === "done") this.store.updateTask(task.id, { endedAt: now, endReason: "done", updatedAt: now });
-    else if (task) this.store.updateTask(task.id, { updatedAt: now });
+    this.groupBackground.atomic(() => {
+      this.store.updateRun(l.runId, { state: "ended", outcome, report, error, endedAt: now, activity: JSON.stringify(l.activity.steps), tokensIn: l.tokensIn, tokensOut: l.tokensOut, costUsd: l.costUsd });
+      if (task && (outcome === "done" || (outcome === "stopped" && this.isCollaboration(task.id)))) {
+        this.groupBackground.closeGoal(task.id);
+        this.store.updateTask(task.id, { endedAt: now, endReason: outcome, updatedAt: now });
+      } else if (task) this.store.updateTask(task.id, { updatedAt: now });
+    });
     if (task && (outcome === "done" || outcome === "failed")) this.deliver(task, l.runId, outcome, report, error);
     // 做完了还没回答的提问：有默认回答的就是按默认做了（结果里说了），作废、撤回；失败了也一样（重试时它会再问）
     if (task && (outcome === "done" || outcome === "failed")) this.withdrawQuestions(task, outcome === "done" ? "default" : "failed");
     // 报 needs_you 时已经问了（report）；这里只是兜底（同一个 run 同一个问题不会问两次）
     if (task && outcome === "needs_you" && report?.question) this.ask(task, l.runId, report.question);
-    if (task && outcome === "budget") this.askBudget(task, l.runId);
+    if (task && outcome === "budget" && !this.isCollaboration(task.id)) this.askBudget(task, l.runId);
     log.info("background task run ended", { task: l.taskId, run: l.runId, outcome, ...(error ? { error } : {}) });
     this.changed(l.taskId);
     this.pump();
@@ -1219,11 +1469,22 @@ export class TaskService {
 
   private forget(l: Live): void {
     clearTimeout(l.timer);
+    clearTimeout(l.goalRetry);
     clearTimeout(l.capTimer);
     l.timer = undefined;
     l.capTimer = undefined;
     this.live.delete(l.runId);
     if (this.bySession.get(l.sessionId) === l) this.bySession.delete(l.sessionId);
+    this.cancelRunRequests(l.runId);
+  }
+
+  /** 结束或重连后，旧工具调用已退出。task_report 留给用户的问题可跨轮回答。 */
+  private cancelRunRequests(runId: string): void {
+    const approvals = this.o.approvals;
+    if (!approvals) return;
+    for (const row of this.store.listApprovals({ runId, status: "pending", limit: 500 })) {
+      if (row.blocking) approvals.cancel(row.id, "run ended");
+    }
   }
 
   // ---------- 送达 ----------
@@ -1236,6 +1497,8 @@ export class TaskService {
   private deliver(task: TaskRow, runId: string, outcome: "done" | "failed", report: TaskReport | undefined, error: string): void {
     const run = this.store.getRun(runId);
     if (!run || run.delivery) return;
+    // The controller validates artifacts and posts the receipt with the state transition.
+    if (this.isCollaboration(task.id)) return;
     const conv = this.store.getConversation(task.conversationId);
     const purpose = outcome === "done" ? "result" : "failure";
     const id = `task:${task.id}:${purpose}:${runId}`;
@@ -1243,13 +1506,27 @@ export class TaskService {
       this.store.updateRun(runId, { delivery: `${id}:dropped` });
       return;
     }
-    const msg = oneLine(report?.message ?? "");
+    const msg = oneLine(report?.message || (conv.channel === "web" && conv.kind === "group" ? report?.summary : "") || "");
     const pushed = isPushChannel(conv.channel) && !!this.o.delivery;
     // 结果后面那句「引用这条消息可以继续问」（失败那句本来就说了怎么办）：引用时能带上原文的平台（微信、Telegram、Discord）总有；
     // 飞书只在结果回复在请求那条消息下时有（回复链对得上才认得出是哪个任务，见 followUp）；Slack 的回复不带原文，没有。连它一起不超过 300 字
     const hint = pushed && outcome === "done" ? (QUOTES_ORIGINAL.has(conv.channel) ? tr("tasks.hintQuote") : task.originRef ? tr("tasks.hintReply") : "") : "";
     const text = outcome === "done" ? clip(msg, MESSAGE_MAX - (hint ? hint.length + 2 : 0)) || tr("tasks.done", { title: task.title }) : tr("tasks.notDone", { title: task.title, why: clip(msg || error || tr("tasks.noResult"), MESSAGE_MAX) });
     const files = outcome === "done" ? this.files(task, report?.files ?? []) : [];
+    if ((conv.channel==='web' && conv.kind==='group') || this.groupBackground.binding(task.id)) {
+      const ok = this.groupBackground.save(task, id, text, files, runId, () => {
+        this.note(conv.id, `[后台任务「${task.title}」] ${text}`);
+        // The unique receipt and its wake-up note commit together, including during startup recovery.
+        for (const owner of this.groupBackground.watchers(task.id)) {
+          const source = Number(this.groupBackground.binding(owner)?.source_id);
+          this.receiveGroupReply(owner, conv.peerId.slice(6), source,
+            `[执行器回执 ${task.id} / ${runId} / ${outcome}] ${text}\n请复核总目标，再决定下一步。`);
+        }
+      });
+      if (!ok) this.store.updateRun(runId,{delivery:`${id}:dropped`});
+      this.groupBackground.flush(this.o.onSavedCompletion);
+      return;
+    }
     if (pushed) this.post(conv, task, id, purpose, text, files, hint);
     // 交付的文件跟着这条消息存下：网页对话里是文件卡片（图片直接显示），点开就能看
     const messageId = this.store.addMessage(conv.id, "assistant", text, undefined, { files });
@@ -1281,7 +1558,7 @@ export class TaskService {
   }
 
   /** task_report 里的文件：先按任务文件夹找，再按工作区找；只交工作区里真实存在的文件 */
-  private files(task: TaskRow, list: string[]): string[] {
+  private files(task: Pick<TaskRow,"botId"|"folder">, list: string[]): string[] {
     const ws = this.o.host.workspace(task.botId);
     const folder = path.join(ws, task.folder);
     return deliverables(
@@ -1313,9 +1590,74 @@ export class TaskService {
   report(b: any): { text?: string; error?: string } {
     const l = this.bySession.get(String(b?.sessionId ?? ""));
     if (!l) return { error: "This background task is not running any more (it was stopped or has ended). Stop working on it." };
+    if (b?.botId && b.botId!==l.botId) return {error:'任务回执与执行机器人不匹配。'};
     if (l.ruleId) return this.ruleReport(l, b);
-    const state = String(b?.state ?? "");
-    if (state !== "progress" && state !== "done" && state !== "failed" && state !== "needs_you") return { error: "state must be progress, needs_you, done or failed" };
+    let requested = String(b?.state ?? "");
+    const step = this.isCollaboration(l.taskId) ? this.store.collaboration.step(l.taskId) : undefined;
+    let handoff: TaskReport["handoff"];
+    if (step) {
+      if (b?.botId !== step.botId || l.halted || step.settled) return { error: "This collaboration stage is not active for this bot." };
+      if (l.final) return { text: "The terminal report is already recorded. End this turn without repeating any work." };
+      if (requested === "needs_you") {
+        if (b?.default) return { error: "A collaboration may not use a default answer for scope, compute or permission changes." };
+        const question = questionOf(b)?.question;
+        if (!question) return { error: "Specify what needs a decision before collaboration can continue." };
+        b = { ...b, summary: question, message: question, handoff: "pause" };
+        requested = "done";
+      }
+      if (requested === "done") {
+        const direct = this.store.collaboration.get(step.collaborationId)?.participants[0]?.dependsOn;
+        handoff = receiptFor(step.phase, direct && !b.handoff ? { ...b, handoff: "result" } : b);
+        if (!handoff) return { error: `Missing or invalid structured collaboration receipt for ${step.phase}. Report handoff, summary and verification; a plan also needs next_action.` };
+        if (b.files !== undefined && (!Array.isArray(b.files) || b.files.length > 8 || b.files.some((f: unknown) => !artifactName(f)))) {
+          return { error: "Provide up to eight valid file paths relative to the current task folder." };
+        }
+      }
+    }
+    if (requested !== "progress" && requested !== "done" && requested !== "failed" && requested !== "needs_you") return { error: "state must be progress, needs_you, done or failed" };
+    let state: TaskReport["state"] = requested;
+    const goal = this.groupBackground.goal(l.taskId);
+    const link = this.groupBackground.link(l.taskId);
+    const taskRow = this.store.getTask(l.taskId);
+    const researchTask = /实验|训练|复验|\b(?:[Tt]raining|[Ee]xperiments?)\b|\bmAP(?=\b|\d)|map(?:50|75)/;
+    const track = !!(goal || link || (!step && taskRow && researchTask.test(taskRow.title + " " + taskRow.brief)));
+    const artifacts = track && taskRow && Array.isArray(b.files)
+      ? evidenceFor(this.files(taskRow, b.files.slice(0, 8).filter((s: unknown) => typeof s === "string" && s.length <= 500))) : [];
+    let gap = "";
+    if (goal && l.final) return { text: "The terminal report is already recorded. End this turn." };
+    if (state === "done" && l.roomTurn && (this.pendingPeers?.(l.taskId).length || this.inputsOf(l).some(i => !i.deliveredAt && i.kind === "note"))) {
+      if (!goal) return { error: "A group reply is pending. Report progress, then review the reply before completing the task." };
+      state = "progress";
+    }
+    let reviewRequired = false;
+    if (goal && (state === "done" || state === "failed" || (state === "progress" && b.handoff === "continue"))) {
+      const decision = receiptFor("review", b);
+      const { invalid, active, settled } = this.workerStatus(goal);
+      if (state === "done" && decision?.kind === "complete" && settled) {
+        gap = reviewGap(goal.objective, [b.summary, b.message, decision.verification].join(" "), artifacts);
+        if (gap) {
+          state = "progress";
+          b = { ...b, message: gap + "。保留原目标，核对差距并继续。", summary: gap + "。 " + b.summary };
+        } else handoff = decision;
+      } else if (state === "done" && active && !invalid) {
+        // Waiting for a running worker is legitimate even across many polling cycles.
+        state = "progress";
+      } else if (state === "failed" && decision?.kind === "pause" && decision.verification) {
+        handoff = decision;
+      } else if (decision?.kind === "continue") {
+        handoff = decision;
+        state = "progress";
+      } else {
+        if (!settled) gap = invalid ? "原执行器停止或离群，等待重新关联" : "尚有执行器失败或未确认最新目标";
+        // A legacy batch report is a checkpoint. Give the coordinator a bounded chance to review it.
+        reviewRequired = true;
+        state = "progress";
+        if (goal.missing_reviews >= 2) {
+          state = "failed";
+          b = { ...b, message: "连续三次缺少有效的总目标验收依据，已暂停协调，请检查阶段回执。" };
+        }
+      }
+    }
     const question = state === "needs_you" ? questionOf(b) : undefined;
     if (state === "needs_you" && !question) return { error: "needs_you needs a question: one question for the user, with options when there are clear choices." };
     if (question?.default && question.options?.length && !question.options.includes(question.default)) return { error: `default must be one of the options: ${question.options.join(" / ")}.` };
@@ -1325,17 +1667,30 @@ export class TaskService {
       state,
       summary: clip(String(b?.summary ?? "").trim(), 2000),
       ...(message ? { message: clip(message, MESSAGE_MAX) } : {}),
-      ...(Array.isArray(b?.files) && b.files.length ? { files: b.files.map(String).slice(0, 8) } : {}),
+      ...(Array.isArray(b?.files) && b.files.length ? { files: step && state === "done" ? [...new Set<string>(b.files.map(artifactName))] : b.files.map(String).slice(0, 8) } : {}),
       ...(question ? { question } : {}),
+      ...(handoff ? { handoff } : {}),
       at: this.now(),
     };
-    this.store.updateRun(l.runId, { report });
-    this.store.updateTask(l.taskId, { report, updatedAt: this.now() });
+    this.groupBackground.atomic(() => {
+      if (goal && (reviewRequired || goal.missing_reviews)) this.groupBackground.reviewed(l.taskId, reviewRequired);
+      if (track) this.journal.record(l.taskId, l.runId, report, String(b.verification ?? ""), gap, artifacts);
+      this.store.updateRun(l.runId, { report });
+      this.store.updateTask(l.taskId, { report, updatedAt: this.now() });
+    });
     // 带默认回答的问题不结束这个 run（代理接着做），其余的 done / failed / needs_you 是这一轮的结果
     if (state !== "progress" && !question?.default) l.final = report;
     const task = question ? this.store.getTask(l.taskId) : undefined;
     if (task && question) this.ask(task, l.runId, question);
     this.changed(l.taskId);
+    if (gap && state === "progress") {
+      l.progress = true;
+      return { text: gap + "。已记为进度。核实证据与在途作业，未达标就按原约束推进新方案。" };
+    }
+    if (reviewRequired && state === "progress") {
+      l.progress = true;
+      return { text: "阶段结果已记为进度，总目标仍需复核。结束本轮后将自动接续。达标需 handoff=complete 和 verification，未达标请推进下一步。" };
+    }
     if (state === "progress") { l.progress = true; return { text: "Progress recorded (it is not sent to the user). Continue the task. If awaiting an external result, you may end this turn; the app will check back and resume this same task automatically. Do not report done until the requested goal is verified." }; }
     if (question?.default)
       return {
@@ -1345,21 +1700,220 @@ export class TaskService {
     return { text: `Recorded. End your turn now: the app sends your message to the user${state === "done" && !message ? " (you gave no message, so the user only hears that the task is done)" : ""}.` };
   }
 
+  private groupTaskOrigin(taskId: string) {
+    if (!taskId || !this.groupSend || this.isCollaboration(taskId)) return;
+    const task = this.store.getTask(taskId);
+    if (!task || task.endedAt || !this.groupBackground.allowed(task)) return;
+    const bot = this.store.getBot(task.botId);
+    if (!bot || (bot.app && !bot.app.permissions.includes("channel-send"))) return;
+    const source = Number(this.groupBackground.binding(taskId)?.source_id);
+    const original = this.store.getMessage(source);
+    const conv = this.store.getConversation(task.conversationId);
+    if (!conv || !original || original.role !== "user" || original.conversationId !== conv.peerId || original.groupCollaborationId) return;
+    const group = this.store.getGroup(conv.peerId.slice(6));
+    if (group) return { group, source, botId: task.botId };
+  }
+
+  groupTaskActive(taskId: string, groupId: string, source: number): boolean {
+    const origin = this.groupTaskOrigin(taskId);
+    if (!origin || origin.group.id !== groupId || origin.source !== source) return false;
+    const run = this.store.latestRun(taskId);
+    return !!run && run.state !== "ended" && !this.liveOf(taskId)?.halted;
+  }
+
+  private workerStatus(goal: GroupGoal) {
+    const observed = workerIds(goal.watch).map(id => ({
+      id, task: this.store.getTask(id), run: this.store.latestRun(id),
+    }));
+    const invalid = observed.some(({ task }) => !this.groupBackground.allowed(task)
+      || task?.endReason === "stopped" || task?.endReason === "archived");
+    const active = observed.some(({ run }) => run && run.state !== "ended");
+    const settled = !invalid && observed.every(({ id, run }) => run?.outcome === "done" && run.state === "ended"
+      && this.groupBackground.link(id)?.confirmed);
+    return { invalid, active, settled };
+  }
+
+  private sharedGoal(taskId: string): string {
+    const [owner] = this.groupBackground.watchers(taskId);
+    if (!owner) return "";
+    const coordinator = this.store.getTask(owner);
+    const worker = this.store.getTask(taskId);
+    const goal = this.groupBackground.goal(owner);
+    const run = this.store.latestRun(owner);
+    if (!goal || !run || run.state === "ended" || !this.groupBackground.allowed(coordinator) || !this.groupBackground.allowed(worker)) return "";
+    return `[同群持续目标 #${goal.source} · 已由 ${owner} 登记] ${goal.objective}\n你是原执行器，只执行当前分工并回报实际进度。沿用在途作业，无需另行登记目标。本条不新增派工或授权。`;
+  }
+
+  // A long tool turn can outlive several goal revisions. Steer it without starting a new turn,
+  // resetting a terminal report or answering a question. Every regular prompt also reads the latest goal.
+  private confirmGoal(l: Live, id: string): void {
+    const prompt = l.goalPrompt;
+    if (!prompt || prompt.id !== id) return;
+    l.goalPrompt = undefined;
+    this.groupBackground.confirm(l.taskId, prompt.owner, prompt.revision);
+    this.changed(prompt.owner);
+  }
+
+  private notifyWorker(taskId: string, retry = false): void {
+    const live = this.liveOf(taskId);
+    if (!live || this.closing || live.halted || live.final || this.paused(live.botId)) return;
+    const link = this.groupBackground.link(taskId);
+    if (!link || link.confirmed || this.o.approvals?.pendingForTask(taskId).length) return;
+    clearTimeout(live.goalRetry);
+    if (live.external) return this.requestSlot(live);
+    live.pendingSharedGoal = !live.busy;
+    if (!live.busy) return;
+    const text = this.sharedGoal(taskId);
+    if (!text) return;
+    const id = "goal_" + link.owner + "_" + link.revision;
+    void this.o.host.steer(live.botId, live.sessionId, id, text).catch(() => false).then(ok => {
+      if (this.closing || this.live.get(live.runId) !== live || live.halted) return;
+      const current = this.groupBackground.link(taskId);
+      if (current?.owner !== link.owner || current.revision !== link.revision || current.confirmed) return;
+      if (ok) {
+        this.groupBackground.confirm(taskId, link.owner, link.revision);
+        this.changed(link.owner);
+      } else if (!retry && !live.final) {
+        live.goalRetry = setTimeout(() => this.notifyWorker(taskId, true), 1500);
+        live.goalRetry.unref?.();
+      }
+    });
+  }
+
+  private resourceHint(objective: string, workers: string[], worker = ""): string {
+    if (!gpuObjective.test(objective)) return "";
+    const now = this.now();
+    return gpuPlan(objective, now, this.o.gpuSnapshot?.(now), workers, worker);
+  }
+
+  private goalInstructions(taskId: string): string[] {
+    if (!taskId) return [];
+    const goal = this.groupBackground.goal(taskId);
+    if (!goal) {
+      const shared = this.sharedGoal(taskId);
+      const link = this.groupBackground.link(taskId);
+      const owner = link && this.groupBackground.goal(link.owner);
+      return shared && owner ? [shared, this.resourceHint(owner.objective, workerIds(owner.watch), taskId),
+        ...this.journal.context(taskId)].filter(Boolean) : [];
+    }
+    const workers = workerIds(goal.watch);
+    const peers = workers.map(id => {
+      const peer = this.store.getTask(id);
+      if (!peer || !this.groupBackground.allowed(peer) || peer.endReason === "stopped" || peer.endReason === "archived") {
+        return "原执行器已停止或离群，待重新关联。禁止自动重启原作业或替换执行者。";
+      }
+      const run = this.store.latestRun(id);
+      const ack = this.groupBackground.link(id)?.confirmed ? "已确认目标" : "尚未确认目标，请复核分工";
+      const summary = run ? [run.id, run.outcome || run.state, clip(run.report?.summary || run.error, 350)].join(" ") : "状态待核实";
+      return "关联执行器 " + id + " · " + ack + " · " + summary;
+    });
+    const last = this.store.getTask(taskId)?.report;
+    const original = this.store.getMessage(goal.source);
+    return [
+      `[持续总目标 · 用户消息 #${goal.source}] ${goal.objective}`,
+      `用户原话：${clip(original?.content ?? "", 1000)}`,
+      "你是总目标协调者。逐项复核原验收条件，按用户最新约束和预算执行。阶段封存、定时汇报、负结果都只是进度。未达标时分析差距，提出有依据的新方案并沿原分工推进，保留负结果，不放宽标准。",
+      "先核对原任务、在途作业和回执。已有执行者就复用，等待时仅报 progress。新阶段用稳定编号派工，报 progress、handoff=continue、verification 和 next_action。",
+      "整体达标才报 done、handoff=complete 和 verification（逐项给实际验收证据）。用户要求停或确实无可行路径时用 failed、handoff=pause 和 verification 说明阻碍。需要用户决定时报 needs_you。",
+      ...peers,
+      this.resourceHint(goal.objective, workers),
+      ...this.journal.context(taskId),
+      ...(gates(goal.objective).length ? ["定量验收必须通过 files 提交本任务的 JSON 或 CSV 实测汇总，指标使用原名（JSON 可放 metrics），同一条记录覆盖全部指标。记录 job_id、commit、dataset、data_version、config、seed 和 checkpoint。"] : []),
+      ...(last?.state === "progress" ? [`上次进度：${clip(last.summary, 600)} 下一步：${clip(last.handoff?.action ?? "", 500)}`] : []),
+      ...(goal.missing_reviews ? ["上次只交了阶段结果。现在复核总目标，给出下一步并推进，勿重复执行已完成的阶段。"] : []),
+    ];
+  }
+
+  private groupTaskInstructions(l: Live): string {
+    clearTimeout(l.goalRetry);
+    l.pendingSharedGoal = false;
+    const goal = this.goalInstructions(l.taskId);
+    if (!goal.length && l.taskId && !this.isCollaboration(l.taskId)) {
+      const prior = this.journal.context(l.taskId);
+      if (prior.length) {
+        const task = this.store.getTask(l.taskId);
+        const updates = this.store.listInputs(l.taskId).filter(i => i.fromPerson && i.kind !== "brief").slice(-3);
+        goal.push("原任务：" + clip(task?.brief ?? "", 700), ...updates.map(i => clip(i.text, 400)), ...prior);
+      }
+    }
+    const origin = this.groupTaskOrigin(l.taskId);
+    if (!origin) return goal.length ? "\n\n" + goal.join("\n") : "";
+    l.roomTurn = crypto.randomInt(1, 2 ** 42);
+    const peers = origin.group.members.filter(id => id !== l.botId).map(id => this.store.getBot(id)?.name).filter(Boolean);
+    const waiting = this.pendingPeers?.(l.taskId) ?? [];
+    return ["", "", `[原群后台协作] 本轮 room_turn=${l.roomTurn}，成员 ${JSON.stringify(peers)}。`,
+      "本轮已启用原群的 group_send。若之前等待人工转达，先核实分工、在途作业和回执。需要同组成员执行下一阶段时，直接调用 group_send，填写本轮 room_turn、to、type=question、message 和稳定的阶段编号 assignment_id。同一分工重试沿用相同编号。",
+      "已派发后用 task_report 报 progress 并结束本轮。回信将自动交回本任务。核对实际进度，避免重复派发或要求用户转达。只有确实需要用户决定时才报 needs_you。",
+      ...goal,
+      ...waiting.map(item => `正在等待 ${this.store.getBot(item.peer)?.name ?? item.peer} 的 ${item.assignment} 回执。`),
+    ].join("\n");
+  }
+
+  /** The peer reply and retirement of its group ticket commit together. Never treat a reply as human approval. */
+  receiveGroupReply(taskId: string, groupId: string, source: number, text: string): void {
+    if (!this.groupTaskActive(taskId, groupId, source)) return;
+    this.addInput(taskId, "note", text, false);
+    this.wakeForNote(taskId);
+  }
+
+  private wakeForNote(taskId: string): void {
+    queueMicrotask(() => {
+      const l = this.liveOf(taskId);
+      if (this.closing || !l || l.halted || l.busy || l.starting || l.checking || l.final) return;
+      if (!this.inputsOf(l).some(input => !input.deliveredAt)) return;
+      if (l.external) return this.requestSlot(l);
+      clearTimeout(l.timer);
+      l.timer = undefined;
+      void this.checkSettle(l);
+    });
+  }
+
+  private dispatchGroupTask(l: Live, botId: string, args: Record<string, unknown>) {
+    const origin = this.groupTaskOrigin(l.taskId);
+    if (!origin || !this.groupSend || origin.botId !== botId || l.botId !== botId || !l.busy || !l.roomTurn ||
+        l.halted || l.final || this.closing || this.paused(botId) || args.room_turn !== l.roomTurn) {
+      return { error: "Use the active group task and its current room_turn." };
+    }
+    const goal = this.groupBackground.goal(l.taskId);
+    if (goal && this.workerStatus(goal).invalid) {
+      return { error: "原执行器已停止或离群，请先核对原作业并重新关联执行器。" };
+    }
+    const assignment = typeof args.assignment_id === "string" ? args.assignment_id.trim() : "";
+    if (!assignment || assignment.length > 96 || /[\r\n]/.test(assignment)) {
+      return { error: "Provide a stable assignment_id for this stage (1–96 characters). Reuse it on retry." };
+    }
+    return this.groupSend(origin.group.id, botId, args, { taskId: l.taskId, source: origin.source, turn: l.roomTurn, assignment });
+  }
+
   /** 聊天代理的工具：task_start / task_message / task_list */
   async chatTool(b: any): Promise<{ text?: string; error?: string }> {
     const botId = String(b?.botId ?? "");
-    const convId = this.store.conversationForSession(String(b?.sessionId ?? ""));
+    const session = String(b?.sessionId ?? "");
+    const live = this.bySession.get(session);
+    if (live && b?.op === "group_send") return this.dispatchGroupTask(live, botId, b.args ?? {});
+    const convId = this.store.conversationForSession(session);
     const conv = convId ? this.store.getConversation(convId) : undefined;
     if (!conv || conv.botId !== botId) return { error: "Background tasks can only be managed from a chat with the user." };
     const a = (b?.args ?? {}) as Record<string, unknown>;
+    const goal = (b?.op === "start" || b?.op === "message") && (a.continuous_goal !== undefined || a.watch_task !== undefined)
+      ? { source: this.groupBackground.directSource(conv), objective: String(a.continuous_goal ?? "").trim(), watch: String(a.watch_task ?? "").trim() }
+      : undefined;
     switch (String(b?.op ?? "")) {
+      case "group_send": {
+        const app = this.store.getBot(botId)?.app;
+        if (conv.kind !== "group" || conv.channel !== "web" || !conv.peerId.startsWith("group:") ||
+            !this.groupSend || (app && !app.permissions.includes("channel-send"))) {
+          return { error: "Peer messages require an active group conversation with permission to send." };
+        }
+        return this.groupSend(conv.peerId.slice("group:".length), botId, a);
+      }
       case "start": {
         const low = this.reserve(botId);
         if (low)
           return {
             error: `This bot's Modelflare budget is almost used up (about ${usdText(low.remainUsd)} of ${stepText(low.limitUsd)} left) and the rest is kept for chat, so no background task can start. Tell the user in one sentence; they can raise the bot's budget in its settings.`,
           };
-        const r = this.create({ botId, conversationId: conv.id, title: String(a.title ?? ""), brief: String(a.brief ?? ""), budgetUsd: Number(a.budget_usd) || undefined, anytime: a.anytime === true });
+        const r = this.create({ botId, conversationId: conv.id, goal, title: String(a.title ?? ""), brief: String(a.brief ?? ""), budgetUsd: Number(a.budget_usd) || undefined, anytime: a.anytime === true });
         if (!r.task) return { error: r.error };
         if (this.paused(botId))
           return { text: `Queued background task ${r.task.id} 「${r.task.title}」, but background work is paused, so it starts only when the user resumes it. Tell the user so in one sentence. Do not do the task yourself.` };
@@ -1370,6 +1924,12 @@ export class TaskService {
       case "message": {
         const task = this.find(conv.id, String(a.task ?? ""));
         if (!task) return { error: `No background task matches "${String(a.task ?? "")}". Call task_list to see them.` };
+        if (goal) {
+          const shared = this.sharedGoal(task.id);
+          if (shared) return { error: `该执行任务已关联持续目标。请用 task_message 只传 task 和 text 转交本次分工。\n${shared}` };
+          if (a.watch_task === undefined) goal.watch = this.groupBackground.goal(task.id)?.watch ?? "";
+          return this.trackGroupGoal(task.id, goal, String(a.text ?? ""));
+        }
         const r = await this.message(task.id, String(a.text ?? ""));
         if (r.error) return { error: r.error };
         const how = { steered: "It reaches the task at its next step.", sent: "The task picks it up now.", queued: "The task gets it when it starts.", resumed: "The finished task resumes with it.", answered: "It answers the task's open question; the task continues." }[r.how!];
@@ -1383,7 +1943,11 @@ export class TaskService {
         return {
           text: [
             ...paused,
-            ...list.map((t) => `${t.id} 「${t.title}」 ${t.stage.label}${t.latest ? ` — ${t.latest}` : ""}`),
+            ...list.map((t) => {
+              const goal = this.groupBackground.goal(t.id);
+              const summary = goal ? `[持续目标 #${goal.source}] ${goal.objective}${goal.watch ? ` 执行器 ${goal.watch}` : ""}` : this.sharedGoal(t.id);
+              return `${t.id} 「${t.title}」 ${t.stage.label}${t.latest ? ` — ${t.latest}` : ""}${summary ? `\n${summary}` : ""}`;
+            }),
             ...rules.map((r) => `rule ${r.id} 「${r.title}」 ${r.when} · ${r.state.label}${r.last ? ` — ${r.last.line}` : ""}`),
           ].join("\n"),
         };
@@ -1436,9 +2000,17 @@ export class TaskService {
   private ask(task: TaskRow, runId: string, q: NonNullable<TaskReport["question"]>): void {
     const a = this.o.approvals;
     if (!a) return;
-    const same = this.store.listApprovals({ taskId: task.id, limit: 100 }).filter((r) => r.kind === "question" && r.tool === "task_report" && r.detail === q.question);
-    if (same.some((r) => (r.status === "pending" || r.runId === runId) && (defaultOf(r) ?? "") === (q.default ?? ""))) return;
-    for (const r of same) if (r.status === "pending") a.cancel(r.id, "superseded");
+    // detail includes the workspace label and can be truncated. The payload keeps the original question.
+    const same = this.store.listApprovals({ taskId: task.id, limit: 100 }).filter((r) =>
+      r.kind === "question" && r.tool === "task_report" && (questionsOf(r)[0]?.question ?? r.detail) === q.question);
+    const sameDefault = (r: ApprovalRow) => (defaultOf(r) ?? "") === (q.default ?? "");
+    const asked = same.some((r) => r.runId === runId && sameDefault(r));
+    const answered = same.some((r) => r.runId === runId && r.status === "answered" && sameDefault(r));
+    // Keep the first card (its code may already have been sent) when recovering old duplicates.
+    const pending = same.filter((r) => r.status === "pending");
+    const keep = answered ? undefined : pending.findLast(sameDefault);
+    for (const r of pending) if (r !== keep) a.cancel(r.id, "superseded");
+    if (keep || asked) return;
     const item: QuestionItem = {
       id: "answer",
       question: q.question,
@@ -1469,11 +2041,12 @@ export class TaskService {
   /** 审批中心有新的、或有了决定：任务的提问有了回答就交给任务；更新阶段；同一会话的下一个提问可以推了 */
   private onApproval(e: ApprovalEvent): void {
     const row = e.row;
+    if (this.collaborationOnly && !this.allowsRun({taskId:row.taskId || "",ruleId:row.ruleId || ""})) return;
     if (row.ruleId) return this.onRuleApproval(e);
     if (!row.taskId) return;
     const task = this.store.getTask(row.taskId);
     if (!task) return;
-    if (e.type === "decided" && row.kind === "question" && !row.blocking && row.status === "answered" && task.endReason !== "stopped") this.answered(task, row);
+    if (e.type === "decided" && row.kind === "question" && !row.blocking && row.status === "answered" && task.endReason !== "stopped" && !this.isCollaboration(task.id)) this.answered(task, row);
     // 有了决定（在桌面上回答了、批了，任务停了）：推给用户还没发出去的那条（排到早上、等微信窗口）不用再发了
     if (e.type === "decided") this.o.delivery?.withdraw(askId(row), tr(row.status === "answered" ? "tasks.withdrawAnswered" : "tasks.withdrawHandled"));
     this.changed(task.id);
@@ -1551,6 +2124,7 @@ export class TaskService {
   private async changeBudget(taskId: string, ok: boolean, next: (t: TaskRow) => number, by: string, text: string): Promise<{ task?: TaskView; error?: string }> {
     const task = this.store.getTask(taskId);
     if (!task) return { error: "task not found" };
+    if (this.isCollaboration(taskId)) return { error: "请在原群聊发起新的协作任务，避免重复执行旧阶段。" };
     if (task.endReason === "stopped") return { error: tr("tasks.stoppedShort", { title: task.title }) };
     if (task.endReason === "archived") return { error: tr("tasks.archivedNoFollowup", { title: task.title }) };
     if (!ok) return { error: tr("tasks.badBudget") };
@@ -1584,7 +2158,7 @@ export class TaskService {
   private pushNext(conversationId: string): void {
     const a = this.o.approvals;
     const delivery = this.o.delivery;
-    if (!a || !delivery || !this.started) return;
+    if (!a || !delivery || !this.started || this.collaborationOnly) return;
     const conv = this.store.getConversation(conversationId);
     if (!conv || !isPushChannel(conv.channel)) return;
     const rows = a.pending(conversationId).filter((r) => r.taskId).sort((x, y) => x.createdAt - y.createdAt);
@@ -1657,9 +2231,9 @@ export class TaskService {
       const quote = m.quote;
       const score = (t: TaskRow): { s: number; asked?: ApprovalRow } => {
         let best: { s: number; asked?: ApprovalRow } = { s: 0 };
-        for (const r of this.store.listRuns({ taskId: t.id })) {
-          if (!/^task:[^:]+:(result|failure):/.test(r.delivery) || r.delivery.endsWith(":dropped")) continue;
-          const row = this.store.getOutbox(r.delivery);
+        for (const delivery of this.store.taskDeliveries(t.id)) {
+          if (!/^task:[^:]+:(result|failure):/.test(delivery)) continue;
+          const row = this.store.getOutbox(delivery);
           const s = row ? quoteScore(sentText(row.body), row.body.text ?? "", quote) : 0;
           if (s > best.s) best = { s };
         }
@@ -1795,26 +2369,34 @@ export class TaskService {
     const l = run ? this.live.get(run.id) : undefined;
     const r = task.report;
     const conv = this.store.getConversation(task.conversationId);
+    const stage = this.stage(task, run);
+    const signal = stage.group === "working" ? this.workSignal(task, run, l) : undefined;
     return {
       id: task.id,
       botId: task.botId,
       conversationId: task.conversationId,
       channel: conv?.channel ?? "",
       title: task.title,
-      stage: this.stage(task, run),
+      stage: signal ? { ...stage, signal } : stage,
       latest: r ? clip(oneLine(r.message || r.summary.split("\n")[0] || ""), 120) : "",
       folder: task.folder,
       originMessageId: task.originMessageId,
       createdAt: task.createdAt,
       updatedAt: task.updatedAt,
       endedAt: task.endedAt,
-      runs: this.store.listRuns({ taskId: task.id }).length,
+      runs: this.store.countTaskRuns(task.id),
       spentUsd: task.spentUsd,
       budgetUsd: task.budgetUsd,
       cleanupAt: task.cleanupAt,
       ...this.openQuestion(task),
       ...(l && run ? { live: { runId: run.id, since: run.startedAt, steps: l.activity.steps.length, current: l.activity.steps.findLast((s) => s.status === "running") } } : {}),
     };
+  }
+
+  private workSignal(task: TaskRow, run?: RunRow, live?: Live): TaskView["stage"]["signal"] {
+    if ((run?.state === "queued" || live?.external) && this.paused(task.botId)) return "paused";
+    if (live?.external) return live.external.ready ? "queued" : "external";
+    if (live?.quietFailures) return "verify";
   }
 
   /** 任务问用户的、还没回答的那个问题（最新的；预算的那个不算，它有自己的阶段） */
@@ -1842,11 +2424,21 @@ export class TaskService {
     return t ? this.view(t) : undefined;
   }
 
-  /** 一个 run 的步骤（在跑的用内存里的） */
-  activity(runId: string): ActivityStep[] {
-    const l = this.live.get(runId);
-    if (l) return l.activity.steps;
-    return parseSteps(this.store.getRun(runId)?.activity);
+  runHistory(taskId: string) {
+    const rows = this.store.taskRunSummaries(taskId);
+    // 正在执行的步骤可能还没落库，以实时记录为准。
+    for (const row of rows) {
+      const live = this.live.get(row.id);
+      if (live) row.steps = live.activity.steps.length;
+    }
+    return rows;
+  }
+
+  activity(run: string | RunRow): ActivityStep[] {
+    const id = typeof run === "string" ? run : run.id;
+    const live = this.live.get(id);
+    if (live) return live.activity.steps;
+    return parseSteps(typeof run === "string" ? this.store.getRun(id)?.activity : run.activity);
   }
 
   /** 这个机器人有没有在跑、收尾中的 run（任务的或规则的）：有就不换代理进程 */
@@ -1854,11 +2446,64 @@ export class TaskService {
     return [...this.live.values()].some((l) => l.botId === botId) || this.store.listRuns({ botId, states: ["running", "settling"], limit: 1 }).length > 0;
   }
 
-  /** 每个机器人正在进行的任务数（侧栏"正在工作"） */
+  private tasksAwaitingApproval() {
+    const pending = this.o.approvals?.pendingAll() ?? [];
+    return new Set(pending.filter(a => a.taskId && a.blocking && a.kind === "approval").map(a => a.taskId));
+  }
+
+  /** 与 pump 共用占用名额的判断。暂停队列、等待审批的任务单独显示。 */
+  backgroundCounts() {
+    const background: Record<string, number> = {};
+    const backgroundQueued: Record<string, number> = {};
+    const backgroundWaiting: Record<string, number> = {};
+    const blocked = this.tasksAwaitingApproval();
+    for (const run of this.store.listRuns({ states: ["queued", "running", "settling"] })) {
+      if (!this.allowsRun(run)) continue;
+      const counts = run.state === "queued" ? backgroundQueued
+        : blocked.has(run.taskId) || this.live.get(run.id)?.external ? backgroundWaiting : background;
+      counts[run.botId] = (counts[run.botId] ?? 0) + 1;
+    }
+    return { background, backgroundQueued, backgroundWaiting, backgroundLimit: this.o.maxBackground ?? DEFAULT_MAX_BACKGROUND };
+  }
+
   background(): Record<string, number> {
-    const out: Record<string, number> = {};
-    for (const r of this.store.listRuns({ states: ["queued", "running", "settling"] })) out[r.botId] = (out[r.botId] ?? 0) + 1;
-    return out;
+    return this.backgroundCounts().background;
+  }
+
+  groupWork(groupId: string, details = false) {
+    const work = new GroupWork(details);
+    const approvals = this.o.approvals?.pendingAll();
+    const paused = new Map<string, boolean>();
+    const isPaused = (bot: string) => {
+      if (!paused.has(bot)) paused.set(bot, this.paused(bot));
+      return paused.get(bot)!;
+    };
+    for (const id of this.groupBackground.jobs(groupId)) {
+      const task = this.store.getTask(id);
+      if (task) {
+        if (task.endReason === "archived" || !this.groupBackground.allowed(task)) continue;
+        const live = this.liveOf(id);
+        const goal = details ? this.groupBackground.goal(id) : undefined;
+        const latest = details && (goal || live) ? this.journal.recent(id, 1)[0] : undefined;
+        const workers = workerIds(goal?.watch ?? "");
+        const history = goal ? this.groupBackground.history(id) : [];
+        work.task(task, this.stage(task), isPaused(task.botId), goal, {
+          due: live?.external?.due, queued: live?.external?.ready, verifying: !!live?.quietFailures,
+          repeated: !!live?.external && (latest?.repeats ?? 0) >= 3,
+          gap: latest?.gap, resource: goal && !isPaused(task.botId) ? this.resourceHint(goal.objective, workers) : undefined,
+          revision: goal ? Number(history[0]?.revision) : undefined,
+          history: history.slice(1, 4).map(h => ({ revision: Number(h.revision), objective: String(h.objective) })),
+          unconfirmed: workers.filter(worker => !this.groupBackground.link(worker)?.confirmed),
+        });
+        continue;
+      }
+      const rule = this.store.getRule(id);
+      if (!rule || !this.groupBackground.allowed(rule)) continue;
+      const runs = this.store.ruleRuns(id, { limit: 2, version: rule.version });
+      const waiting = approvals?.some(a => a.ruleId === id && a.runId === runs[0]?.id);
+      work.rule(rule, runs, isPaused(rule.botId), !!waiting);
+    }
+    return work.snapshot();
   }
 
   /** /tasks：这个会话的任务，带编号（/stop 编号 用同一个顺序） */
@@ -1939,7 +2584,8 @@ export class TaskService {
     const run = this.store.latestRun(task.id);
     const last = Math.max(task.updatedAt, task.endedAt, run?.endedAt ?? 0, run?.queuedAt ?? 0);
     const idle = now - last;
-    if ((run && run.state !== "ended") || this.liveOf(task.id) || idle < KEEP_MS - WARN_MS) {
+    if ((run && run.state !== "ended") || this.liveOf(task.id) || idle < KEEP_MS - WARN_MS
+      || this.groupBackground.goal(task.id) || this.groupBackground.watchers(task.id).length) {
       if (task.cleanupAt) {
         this.store.updateTask(task.id, { cleanupAt: 0 });
         this.changed(task.id);
@@ -1968,6 +2614,7 @@ export class TaskService {
   private archive(task: TaskRow, now: number): void {
     for (const a of this.o.approvals?.pendingForTask(task.id) ?? []) this.o.approvals!.cancel(a.id, "archived");
     this.store.updateTask(task.id, { endedAt: task.endedAt || now, endReason: "archived", cleanupAt: 0 });
+    this.groupBackground.closeGoal(task.id);
     this.store.deleteTaskInputs(task.id);
     this.trashSessions(task.botId, task.id);
     this.sizeCache.delete(task.id);
@@ -2028,7 +2675,7 @@ export class TaskService {
     if (this.liveOf(taskId) || this.queuedRun(taskId)) await this.stopTask(taskId, by);
     for (const a of this.o.approvals?.pendingForTask(taskId) ?? []) this.o.approvals!.cancel(a.id, "deleted");
     // 还排着、留着没发出去的结果不发了（「需要你」里那一行也跟着消失）
-    for (const r of this.store.listRuns({ taskId })) if (r.delivery && !r.delivery.endsWith(":dropped")) this.o.delivery?.withdraw(r.delivery, tr("tasks.withdrawHandled"));
+    for (const delivery of this.store.taskDeliveries(taskId)) this.o.delivery?.withdraw(delivery, tr("tasks.withdrawHandled"));
     this.removeFolder(task);
     this.trashSessions(task.botId, task.id);
     this.store.deleteTask(taskId);
@@ -2039,16 +2686,25 @@ export class TaskService {
   }
 
   /** 任务详情里的大小：文件夹、DSH 里的会话记录（字节；半分钟内不重数） */
-  sizes(taskId: string): { folder: number; sessions: number } | undefined {
+  async sizes(taskId: string): Promise<{ folder: number; sessions: number } | undefined> {
     const task = this.store.getTask(taskId);
     if (!task) return undefined;
-    const now = this.now();
     const hit = this.sizeCache.get(taskId);
-    if (hit && now - hit.at < 30_000) return hit.v;
+    if (hit && this.now() < hit.expires) return hit.result;
     const dir = taskFolder(this.o.host.workspace(task.botId), task.folder);
-    const v = { folder: dir ? dirBytes(dir) : 0, sessions: this.o.host.sessionBytes?.(task.botId, task.id) ?? 0 };
-    this.sizeCache.set(taskId, { at: now, v });
-    return v;
+    const result = Promise.all([dir ? dirBytes(dir) : 0, this.o.host.sessionBytes?.(task.botId, task.id) ?? 0])
+      .then(([folder, sessions]) => ({ folder, sessions }));
+    // 同时展开的面板共享一次扫描。从扫描结束开始计时，删除或归档后不再写回。
+    const entry = { expires: Infinity, result };
+    this.sizeCache.set(taskId, entry);
+    try {
+      const sizes = await result;
+      entry.expires = this.now() + 30_000;
+      return sizes;
+    } catch (error) {
+      if (this.sizeCache.get(taskId) === entry) this.sizeCache.delete(taskId);
+      throw error;
+    }
   }
 
   /** 任务的文件夹（绝对路径；不在工作区 tasks/ 下的不给） */
@@ -2065,13 +2721,8 @@ export class TaskService {
     return { channel: this.store.getConversation(task.conversationId)?.channel ?? "", at: m.createdAt, text: clip(m.content.trim(), 500) };
   }
 
-  /** 任务导出成 Markdown：状态、来自、文件夹、每次运行（结果、花费、处理过程） */
-  exportTask(taskId: string): { title: string; text: string } | undefined {
-    const task = this.store.getTask(taskId);
-    if (!task) return undefined;
-    const origin = this.origin(taskId);
-    const ch = origin?.channel;
-    const runs: ExportedTaskRun[] = this.store.listRuns({ taskId }).map((r) => ({
+  private *exportRuns(taskId: string): Iterable<ExportedTaskRun> {
+    for (const r of this.store.taskRunsForExport(taskId)) yield {
       cause: r.cause,
       outcome: r.state === "ended" ? r.outcome : "",
       error: r.error,
@@ -2082,10 +2733,24 @@ export class TaskService {
       queuedAt: r.queuedAt,
       startedAt: r.startedAt,
       endedAt: r.endedAt,
-      steps: this.activity(r.id),
-    }));
+      steps: this.activity(r),
+    };
+  }
+
+  /** 任务导出成 Markdown：状态、来自、文件夹、每次运行（结果、花费、处理过程） */
+  exportTask(taskId: string): { title: string; text: string } | undefined {
+    const task = this.store.getTask(taskId);
+    if (!task) return undefined;
+    const origin = this.origin(taskId);
+    const ch = origin?.channel;
+    const runs = this.exportRuns(taskId);
     const channel = ch === "weixin" ? tr("tasks.chWeixin") : ch === "feishu" ? tr("tasks.chFeishu") : ch && isMessenger(ch) ? MESSENGER_LABEL[ch] : ch ? tr("tasks.chWeb") : "";
-    return { title: task.title, text: taskMarkdown(this.view(task), origin && { ...origin, channel }, runs, this.timeZone, this.now()) };
+    const markdown = taskMarkdown(this.view(task), origin && { ...origin, channel }, runs, this.timeZone, this.now());
+    const history = this.groupBackground.history(taskId);
+    const checkpoints = this.journal.recent(taskId, 100);
+    if (!history.length && !checkpoints.length) return { title: task.title, text: markdown };
+    const data = JSON.stringify({ history, checkpoints }, null, 2).replaceAll("`", "\\u0060");
+    return { title: task.title, text: markdown + "\n\n## 目标与实验核验记录\n\n```json\n" + data + "\n```\n" };
   }
 
   /** 规则的运行记录导出成 Markdown（留着的都导出：30 天） */
@@ -2157,6 +2822,8 @@ export class TaskService {
   }): { rule?: RuleRow; error?: string } {
     const conv = this.store.getConversation(o.conversationId);
     if (!conv || conv.botId !== o.botId || !this.store.getBot(o.botId)) return { error: "conversation not found" };
+    const groupJob=this.groupBackground.member(conv,o.botId);
+    if ((conv.kind==='group' && conv.channel==='web' && !groupJob) || (this.collaborationOnly && !groupJob)) return {error:'恢复模式仅允许当前群成员新建群规则。'};
     const kind: RuleKind = o.kind === "remind" ? "remind" : "check";
     const title = clip(oneLine(o.title), 40);
     const message = clip(oneLine(o.message ?? ""), MESSAGE_MAX);
@@ -2168,7 +2835,7 @@ export class TaskService {
     const trigger: RuleTrigger | undefined = o.trigger ?? (o.schedule ? { kind: "schedule", schedule: o.schedule } : undefined);
     if (!trigger || (trigger.kind === "event" && !trigger.source.trim())) return { error: "schedule is required" };
     if (kind === "remind" && trigger.kind !== "schedule") return { error: "a reminder needs a schedule" };
-    if (this.store.listRules({ botId: o.botId }).length >= MAX_RULES) return { error: `This bot already has ${MAX_RULES} rules; delete one first.` };
+    if ((this.collaborationOnly ? this.groupBackground.rules().filter(r=>r.botId===o.botId) : this.store.listRules({ botId: o.botId })).length >= MAX_RULES) return { error: `This bot already has ${MAX_RULES} rules; delete one first.` };
     const budgets: { runBudgetUsd?: number; monthBudgetUsd?: number } = {};
     for (const k of ["runBudgetUsd", "monthBudgetUsd"] as const) {
       if (o[k] === undefined) continue;
@@ -2179,7 +2846,7 @@ export class TaskService {
     const now = this.now();
     const id = `rl_${hex(6)}`;
     const mode: RuleMode = kind === "check" && o.mode === "observe" ? "observe" : "act";
-    const rule = this.store.insertRule({
+    const insert = () => this.store.insertRule({
       id,
       botId: o.botId,
       conversationId: conv.id,
@@ -2196,6 +2863,7 @@ export class TaskService {
       createdAt: now,
       updatedAt: now,
     });
+    const rule=groupJob ? this.groupBackground.atomic(()=>{const r=insert();this.groupBackground.enroll(r.id,conv);return r;}) : insert();
     log.info("rule created", { bot: o.botId, rule: id, kind, mode, trigger: trigger.kind, conversationId: conv.id });
     this.ruleChanged(id);
     return { rule };
@@ -2237,6 +2905,7 @@ export class TaskService {
       if (m !== rule.message) (next.message = m), (reworded = true);
     }
     if (patch.conversationId !== undefined && patch.conversationId !== rule.conversationId) {
+      if (this.groupBackground.binding(id)) return {error:'群任务的回执只能发回发起群。'};
       const c = this.store.getConversation(patch.conversationId);
       if (!c || c.botId !== rule.botId) return { error: tr("rules.noConversation") };
       next.conversationId = c.id;
@@ -2268,6 +2937,7 @@ export class TaskService {
   resumeRule(id: string): { error?: string } {
     const rule = this.store.getRule(id);
     if (!rule) return { error: "rule not found" };
+    if (this.collaborationOnly && !this.groupBackground.allowed(rule)) return {error:'该规则未在当前群调度器登记。'};
     if (rule.pausedReason === "budget" && this.monthSpent(rule) >= rule.monthBudgetUsd) return { error: tr("rules.monthUsed", { spent: usdText(this.monthSpent(rule)) }) };
     if (rule.pausedReason || rule.failures) {
       const mode = rule.mode === "off" ? "act" : rule.mode;
@@ -2280,6 +2950,7 @@ export class TaskService {
   runRuleNow(id: string): { error?: string } {
     const rule = this.store.getRule(id);
     if (!rule) return { error: "rule not found" };
+    if (this.collaborationOnly && !this.groupBackground.allowed(rule)) return {error:'该规则未在当前群调度器登记。'};
     if (rule.mode === "off") return { error: tr("rules.isOff") };
     if (this.paused(rule.botId)) return { error: tr("rules.isPaused") };
     if (this.ruleBusy(id)) return { error: tr("rules.isRunning") };
@@ -2318,29 +2989,36 @@ export class TaskService {
   fireDue(now = this.now()): void {
     if (!this.started || this.closing) return;
     this.resumeMonth(now);
-    for (const rule of this.store.dueRules(now)) {
-      if (this.dropped.has(rule.botId) || rule.trigger.kind !== "schedule") continue;
-      const s = rule.trigger.schedule;
-      const due = rule.nextRunAt;
-      const last = latestRun(s, now, due) ?? due;
-      this.store.updateRule(rule.id, { nextRunAt: nextRun(s, now) ?? 0 });
-      if (now - last > graceOf(s, last)) {
-        this.skipRun(rule, due, RUN_ERROR.appOff);
-        continue;
-      }
-      if (last > due) this.skipRun(rule, due, RUN_ERROR.appOff);
-      // 后台工作暂停了：这次记为跳过，恢复后不补
-      if (this.paused(rule.botId)) {
-        this.skipRun(rule, last, RUN_ERROR.paused);
-        continue;
-      }
-      // 机器人的预算留给聊天：检查跳过（固定提醒不花钱，照发）
-      if (rule.kind === "check" && this.reserve(rule.botId)) {
-        this.skipRun(rule, last, RUN_ERROR.reserve);
-        continue;
-      }
-      this.fireRule(rule, "schedule", last);
+    const dueRules=this.collaborationOnly ? this.groupBackground.rules().filter(r=>r.mode!=='off' && !r.pausedReason && r.nextRunAt>0 && r.nextRunAt<=now).sort((a,b)=>a.nextRunAt-b.nextRunAt) : this.store.dueRules(now);
+    for (const rule of dueRules) {
+      const admitted=this.groupBackground.allowed(rule);
+      if (this.collaborationOnly && !admitted) continue;
+      const fire=()=>{
+        if (this.dropped.has(rule.botId) || rule.trigger.kind !== "schedule") return;
+        const s = rule.trigger.schedule;
+        const due = rule.nextRunAt;
+        const last = this.groupCheck(rule) ? due : latestRun(s, now, due) ?? due;
+        this.store.updateRule(rule.id, { nextRunAt: nextRun(s, now) ?? 0 });
+        if (!this.groupCheck(rule) && now - last > graceOf(s, last)) {
+          this.skipRun(rule, due, RUN_ERROR.appOff);
+          return;
+        }
+        if (last > due) this.skipRun(rule, due, RUN_ERROR.appOff);
+        // 后台工作暂停了：这次记为跳过，恢复后不补
+        if (this.paused(rule.botId)) {
+          this.skipRun(rule, last, RUN_ERROR.paused);
+          return;
+        }
+        // 机器人的预算留给聊天：检查跳过（固定提醒不花钱，照发）
+        if (rule.kind === "check" && this.reserve(rule.botId)) {
+          this.skipRun(rule, last, RUN_ERROR.reserve);
+          return;
+        }
+        this.fireRule(rule, "schedule", last);
+      };
+      if (admitted) this.groupBackground.atomic(fire); else fire();
     }
+    this.groupBackground.flush(this.o.onSavedCompletion);
     this.pump();
   }
 
@@ -2352,7 +3030,7 @@ export class TaskService {
     if (!this.started || this.closing) return [];
     const out: string[] = [];
     const now = this.now();
-    for (const rule of this.store.listRules()) {
+    for (const rule of this.schedulingRules()) {
       if (rule.trigger.kind !== "event" || rule.trigger.source !== source || rule.mode === "off" || rule.pausedReason || this.dropped.has(rule.botId)) continue;
       if (!matchesFilter(rule.trigger.filter, event)) continue;
       if (this.paused(rule.botId)) {
@@ -2415,7 +3093,7 @@ export class TaskService {
     } catch {
       payload = "{}";
     }
-    return ruleBrief({
+    const brief=ruleBrief({
       title: rule.title,
       // 第一条输入是给模型的，和别的提示词一样固定用简体中文
       when: whenOf(rule, false, "zh-CN"),
@@ -2425,6 +3103,8 @@ export class TaskService {
       ...(event ? { event: { source: event.source, payload } } : {}),
       memory: st.memory.enabled ? this.o.host.memoryPrefix(rule.botId, rule.conversationId) : undefined,
     });
+    if (!this.groupBackground.allowed(rule)) return brief;
+    return brief+'\n\n[原群后台回执] 核对已登记的原作业、日志或产物，不要因查询而再次提交。需要交付时，用 task_report 的 message 和 files 返回结果，文件须在本机器人工作区中。'+(this.groupCheck(rule)?'如果结果尚未就绪，报 progress 并结束本轮，宿主五分钟后再查；不要连续 wait。':'');
   }
 
   /** 固定提醒：到点把那句话发出去，记一条运行记录（不进模型） */
@@ -2454,14 +3134,14 @@ export class TaskService {
       this.store.updateRun(run.id, { state: "ended", outcome: "stopped", endedAt: now });
       return true;
     }
-    if (now - run.queuedAt <= this.graceFor(rule, run.queuedAt)) return false;
+    if (this.groupCheck(rule) || now - run.queuedAt <= this.graceFor(rule, run.queuedAt)) return false;
     this.store.updateRun(run.id, { state: "ended", outcome: "skipped", error: RUN_ERROR.busy, endedAt: now });
     log.info("rule run skipped: no free slot within its grace period", { rule: rule.id, run: run.id });
     this.changed(rule.id);
     return true;
   }
 
-  /** 开始规则的一个 run：新会话，工作目录是规则的文件夹，检查用小模型；观察只读，执行最多可写工作区 */
+  /** 新会话在规则文件夹运行，观察只读，执行继承工作区权限。 */
   private async startRuleRun(run: RunRow): Promise<void> {
     const rule = this.store.getRule(run.ruleId);
     const now = this.now();
@@ -2524,17 +3204,23 @@ export class TaskService {
     const state = String(b?.state ?? "");
     if (state !== "progress" && state !== "done" && state !== "failed") return { error: "state must be progress, done or failed (a rule run cannot ask the user)" };
     const message = typeof b?.message === "string" ? oneLine(b.message) : "";
+    const rule=this.store.getRule(l.ruleId);
+    const files=state==='done' && l.mode==='act' && rule && this.groupBackground.allowed(rule) && Array.isArray(b?.files) ? b.files.filter((v:unknown)=>typeof v==='string').slice(0,8) as string[] : [];
+    if (files.length && !message) return {error:'请在 message 中说明交付结果，再附上文件。'};
+    if (files.length && this.files(rule!,files).length!==new Set(files).size) return {error:'附件尚未在本机器人工作区准备好，请核对路径后再交付。'};
     const would = typeof b?.would === "string" ? clip(b.would.trim(), 1000) : "";
     const report: TaskReport = {
       state,
       summary: clip(String(b?.summary ?? "").trim(), 2000),
       ...(message ? { message: clip(message, MESSAGE_MAX) } : {}),
       ...(would ? { would } : {}),
+      ...(files.length ? { files } : {}),
       at: this.now(),
     };
     this.store.updateRun(l.runId, { report });
     if (state !== "progress") l.final = report;
     this.changed(l.ruleId);
+    if (state === 'progress' && rule && this.groupCheck(rule)) { l.progress=true; return {text:'Progress saved. End this turn now. The host will check the same receipt again in five minutes; do not wait or resubmit the job.'}; }
     if (state === "progress") return { text: "Progress recorded (it is not sent). Continue the check." };
     if (state === "failed") return { text: "Recorded. End your turn now." };
     if (!message) return { text: "Recorded: the user hears nothing this time. End your turn now." };
@@ -2547,7 +3233,6 @@ export class TaskService {
     const now = this.now();
     const would = [report?.would ?? "", ...(l.would ?? []).map((d) => `${WOULD_APPROVAL}${d}`)].filter(Boolean).join("\n");
     this.store.updateRun(l.runId, { state: "ended", outcome, report, would, error, endedAt: now, activity: JSON.stringify(l.activity.steps), tokensIn: l.tokensIn, tokensOut: l.tokensOut, costUsd: l.costUsd });
-    for (const a of this.o.approvals?.pendingAll().filter((x) => x.ruleId && x.runId === l.runId) ?? []) this.o.approvals!.cancel(a.id, "run ended");
     const rule = this.store.getRule(l.ruleId);
     if (rule) this.afterRuleRun(rule, l.runId, l.mode, outcome, report, error);
     log.info("rule run ended", { rule: l.ruleId, run: l.runId, mode: l.mode, outcome, ...(error ? { error } : {}) });
@@ -2567,7 +3252,10 @@ export class TaskService {
       if (report?.message) void this.ruleResult(rule, runId, mode, report);
     } else if (outcome === "failed" || (outcome === "budget" && error === RUN_ERROR.runBudget)) {
       const failures = rule.failures + 1;
-      if (failures < RULE_FAILS_TO_PAUSE) this.store.updateRule(rule.id, { failures });
+      if (failures < RULE_FAILS_TO_PAUSE) {
+        this.store.updateRule(rule.id, { failures });
+        if (this.groupCheck(rule)) this.deliverRule(rule,runId,'failure',`「${rule.title}」本次检查失败：${clip(oneLine(report?.message || errorText(error || RUN_ERROR.noReport)),200)}。未重新提交原作业。`);
+      }
       else {
         this.store.updateRule(rule.id, { failures, pausedReason: "failures", nextRunAt: 0 });
         log.warn("rule paused after failing in a row", { rule: rule.id, failures });
@@ -2603,7 +3291,7 @@ export class TaskService {
 
   /** 新的一个月（或加了预算）：因为本月预算暂停的规则，花费回到预算以内的就接着按时间表跑 */
   private resumeMonth(now: number): void {
-    for (const rule of this.store.listRules()) {
+    for (const rule of this.schedulingRules()) {
       if (rule.pausedReason !== "budget" || this.monthSpent(rule, now) >= rule.monthBudgetUsd) continue;
       this.store.updateRule(rule.id, { pausedReason: "", nextRunAt: this.nextFor({ ...rule, pausedReason: "" }, now), updatedAt: now });
       log.info("rule resumed: its monthly budget has room again", { rule: rule.id });
@@ -2655,13 +3343,19 @@ export class TaskService {
     const run = this.store.getRun(runId);
     if (!run || run.delivery) return;
     const id = purpose === "failure" ? `rule:${rule.id}:paused:${runId}` : `rule:${rule.id}:${runId}`;
-    this.store.updateRun(runId, { delivery: this.pushRule(rule, id, purpose, text) ? id : `${id}:dropped` });
+    const ok=this.pushRule(rule,id,purpose,text,runId);
+    if (!ok || !this.store.getRun(runId)?.delivery) this.store.updateRun(runId,{delivery:ok?id:`${id}:dropped`});
   }
 
   /** 经出站队列送出规则的一句（id 固定，同一 id 只发一次），写进会话历史、给聊天代理留便条；会话没了返回 false */
-  private pushRule(rule: RuleRow, id: string, purpose: "rule" | "reminder" | "failure", text: string): boolean {
+  private pushRule(rule: RuleRow, id: string, purpose: "rule" | "reminder" | "failure", text: string, runId=""): boolean {
     const conv = this.store.getConversation(rule.conversationId);
     if (!conv) return false;
+    if ((conv.kind==='group' && conv.channel==='web') || this.groupBackground.binding(rule.id)) {
+      const files=runId && purpose==='rule' ? this.files(rule,this.store.getRun(runId)?.report?.files ?? []) : [];
+      const ok=this.groupBackground.save(rule,id,text,files,runId,()=>this.note(conv.id,`[群规则「${rule.title}」] ${text}`));
+      this.groupBackground.flush(this.o.onSavedCompletion); return ok;
+    }
     if (this.store.getOutbox(id)) return true;
     if (isPushChannel(conv.channel) && this.o.delivery) {
       this.o.delivery.push({
@@ -2686,9 +3380,11 @@ export class TaskService {
   /** 启动：结束了、要发却还没交出去的（交之前应用退出了）补交；只看两天之内的 */
   private redeliverRules(): void {
     const since = this.now() - 2 * 86400_000;
-    for (const rule of this.store.listRules()) {
-      for (const r of this.store.ruleRuns(rule.id, { limit: 5 })) {
-        if (r.state !== "ended" || r.delivery || r.endedAt < since || r.outcome !== "done" || r.mode !== "act" || !r.report?.message) continue;
+    for (const rule of this.schedulingRules()) {
+      const registered=this.groupBackground.allowed(rule);
+      const runs=registered ? this.store.db.prepare("SELECT id FROM runs WHERE rule_id=? AND delivery='' AND state='ended' AND outcome='done' AND mode='act' AND report IS NOT NULL").all(rule.id).map(r=>this.store.getRun(String(r.id))!) : this.store.ruleRuns(rule.id,{limit:5});
+      for (const r of runs) {
+        if (r.state !== "ended" || r.delivery || (!registered && r.endedAt < since) || r.outcome !== "done" || r.mode !== "act" || r.report?.state !== "done" || !r.report.message) continue;
         this.deliverRule(rule, r.id, rule.kind === "remind" ? "reminder" : "rule", r.report.message);
       }
     }
@@ -2701,7 +3397,7 @@ export class TaskService {
   private recoverRule(run: RunRow): void {
     const rule = this.store.getRule(run.ruleId);
     if (!rule) return;
-    const fresh = this.now() - run.queuedAt <= this.graceFor(rule, run.queuedAt);
+    const fresh = this.groupCheck(rule) || this.now() - run.queuedAt <= this.graceFor(rule, run.queuedAt);
     if (run.cause === "recover" || !fresh || rule.mode === "off" || rule.pausedReason || this.ruleBusy(rule.id)) {
       this.store.updateRun(run.id, { outcome: "skipped", error: RUN_ERROR.restart });
       this.changed(rule.id);
@@ -2716,11 +3412,11 @@ export class TaskService {
     this.changed(rule.id);
   }
 
-  /** 插件（/dsh/task-config）：规则会话的配置——观察只读、去掉能改变什么的工具；执行最多可写工作区。宿主说了算 */
+  /** 两个运行时共用宿主返回的规则权限和工具范围。 */
   sessionConfig(b: any): { kind?: string; mode?: string; deny?: string[]; denyPrefix?: string[]; section?: string; permission?: string; error?: string } {
     const l = this.bySession.get(String(b?.sessionId ?? ""));
-    if (!l?.ruleId) return { error: "not a rule session the app is running" };
-    return { kind: "rule", mode: l.mode, deny: RULE_DENY[l.mode], denyPrefix: RULE_DENY_PREFIX, section: ruleRules(l.mode), permission: rulePermission(l.mode, this.o.host.settings(l.botId).permission) };
+    if (!l?.ruleId || l.halted || (b?.botId !== undefined && b.botId !== l.botId)) return { error: "not a rule session the app is running" };
+    return { kind: "rule", mode: l.mode, section: ruleRules(l.mode), ...rulePolicy(l.mode, this.o.host.settings(l.botId).permission) };
   }
 
   /** Native tools query the actual run before every operation; stopped tasks fail closed. */
@@ -2731,7 +3427,9 @@ export class TaskService {
     if (sessionId.startsWith("rule-")) return this.sessionConfig(b);
     if (sessionId.startsWith("task-")) {
       if (!l?.taskId) return { error: "task is not running" };
-      return { kind: "task", deny: ["present", "ask_user_question", "task_start", "task_message", "task_list", "rule_create", "rule_update", "background_pause"] };
+      const deny = ["present", "ask_user_question", "task_start", "task_message", "task_list", "rule_create", "rule_update", "background_pause"];
+      if (!l.roomTurn || l.final || !this.groupTaskOrigin(l.taskId)) deny.push("group_send");
+      return { kind: "task", deny };
     }
     return { kind: "chat" };
   }
@@ -2861,7 +3559,8 @@ export class TaskService {
   ruleLog(ruleId: string, o: { before?: number; limit?: number } = {}): RuleRunView[] {
     const rule = this.store.getRule(ruleId);
     if (!rule) return [];
-    return this.store.ruleRuns(ruleId, { before: o.before, limit: o.limit ?? 20 }).map((r) => ({
+    const rows = this.store.ruleRuns(ruleId, { before: o.before, limit: o.limit ?? 20, withSteps: true });
+    return rows.map((r) => ({
       id: r.id,
       at: r.queuedAt,
       mode: r.mode,
@@ -2875,7 +3574,7 @@ export class TaskService {
       error: errorText(r.error),
       version: r.ruleVersion,
       permission: permissionText(r.permission),
-      steps: r.startedAt && r.outcome !== "skipped" ? this.activity(r.id).length : 0,
+      steps: r.startedAt && r.outcome !== "skipped" ? this.live.get(r.id)?.activity.steps.length ?? r.steps ?? 0 : 0,
       costUsd: r.costUsd,
       startedAt: r.startedAt,
       endedAt: r.endedAt,

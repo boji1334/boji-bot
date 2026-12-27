@@ -21,9 +21,13 @@ import { RULE_APPROVAL_TTL_MS } from "../tasks/rules.js";
 import { DEFAULT_SETTINGS, type BotSettings, type MediaConfirm } from "./settings.js";
 import { t, tl, t as tr, TARGET_LANGS } from "../i18n/index.js";
 import {
+  CODEX_HANDOFF_SYSTEM,
+  CODEX_SEGMENT_RATIO,
   HANDOFF_SYSTEM,
   REVIEW_SYSTEM,
   STEWARD_SYSTEM,
+  codexHandoff,
+  continuesSegment,
   linesFor,
   parseDecision,
   parseReview,
@@ -37,6 +41,11 @@ const log = logger("agent");
 
 /** 规则观察时的审批：不建审批行，直接按拒绝回给插件（id 以它开头） */
 const AUTO_REJECT = "auto-reject:";
+const AUTO_ALLOW = "auto-allow:";
+const OPERATION_TOOLS = new Set(["bash", "pwsh", "powershell", "shell", "shell_command", "exec_command", "apply_patch", "read", "write", "edit", "glob", "grep"]);
+const CODEX_HANDOFF_TIMEOUT_MS = 25_000;
+
+type PreparedSegment = { sessionId: string; threadId: string; signature: string; messageId: number; handoff?: string };
 
 export interface AgentManagerOptions {
   workspaces?: WorkspaceService;
@@ -67,6 +76,7 @@ export interface AgentManagerOptions {
   contextWindow?: (model: string) => Promise<number | undefined>;
   /** 模型支持的接口与是否推理（Modelflare 模型资料），DSH 按它选对话接口 */
   apiInfo?: (model: string) => Promise<ModelApiInfo | undefined>;
+  serviceTier?: (model: string, conversationId: string) => Promise<"priority" | undefined>;
   /** 用户选的推理强度（全局） */
   effort?: () => ReasoningEffort;
   /** 桌面版：系统给这个地址用的代理（PAC 写法）；代理进程的环境里没设代理时用它 */
@@ -171,6 +181,7 @@ export class AgentManager {
   /** DSH session → 进行中的原地压缩；插件回报、超时、会话被重置或换段、代理进程退出时结束 */
   private compactDone = new Map<string, { botId: string; conv: string; resolve: (v: unknown) => void }>();
   private judgedAt = new Map<string, number>();
+  private codexSegments = new Map<string, PreparedSegment>();
   private reviewTimers = new Map<string, NodeJS.Timeout>();
   /** 会话 → 用户在生成确认里换了模型、代理要按新模型文档重写请求：重写后的那一次免确认 */
   private mediaGrants = new Map<string, { kind: string; model: string; at: number }>();
@@ -269,6 +280,7 @@ export class AgentManager {
         connections: () => this.o.connections?.available() ?? {},
         contextWindow: this.o.contextWindow,
         apiInfo: this.o.apiInfo,
+        serviceTier: this.o.serviceTier,
         effort: this.o.effort,
         apiFallbacks: this.apiFallbacks,
         onWake: (conv) => this.onWake?.(botId, conv),
@@ -525,9 +537,61 @@ export class AgentManager {
 
   /** 取走一次性的交接便条（上下文管家换段后，新段首条输入使用）。 */
   takeSeed(conversationId: string): string {
-    const v = this.o.store.getKV(`seed:${conversationId}`) ?? "";
+    const v = this.peekSeed(conversationId);
     if (v) this.o.store.setKV(`seed:${conversationId}`, "");
     return v;
+  }
+
+  peekSeed(conversationId: string): string {
+    return this.o.store.getKV(`seed:${conversationId}`) ?? "";
+  }
+
+  /** Prepare from saved messages and actual usage, without delaying a completed reply. */
+  prepareCodexSegment(botId: string, conv: string, model: string, messageId: number): void {
+    const native = this.idleCodexSegment(botId, conv);
+    const complete = this.o.complete;
+    const window = Number(native?.tokenUsage?.modelContextWindow);
+    const tokens = Number(native?.tokenUsage?.last?.totalTokens);
+    if (!native || !complete || !(window > 0 && tokens >= Math.floor(window * CODEX_SEGMENT_RATIO))) return;
+    const present = this.codexSegments.get(conv);
+    if (present && present.sessionId === native.sessionId && (present.handoff === undefined || present.messageId === messageId)) return;
+    const prepared: PreparedSegment = {
+      sessionId: native.sessionId, threadId: native.threadId, signature: this.o.workspaces?.signature(botId) ?? "", messageId,
+    };
+    const recent = this.o.store.listMessages(conv, 24).filter(m => m.id <= messageId && (m.role === "user" || m.role === "assistant"));
+    const files = [...new Map(recent.flatMap(m => (m.files ?? []).map(file => [file, `- #${m.id} ${file}`] as const))).values()].slice(-12);
+    const references = files.length ? `\n\n可核对的原文件（消息编号和路径）：\n${files.join("\n")}` : "";
+    const context = recentTranscript(recent.map(m => ({ role: m.role as Line["role"], text: `#${m.id} ${m.content}` })));
+    this.codexSegments.set(conv, prepared);
+    const result = Promise.resolve().then(() => complete(botId, this.utilityModel(botId, model), CODEX_HANDOFF_SYSTEM, context + references));
+    void withTimeout(result, CODEX_HANDOFF_TIMEOUT_MS, "").then(value => {
+      const handoff = codexHandoff(value);
+      prepared.handoff = handoff && handoff + references;
+    }, () => { prepared.handoff = ""; });
+  }
+
+  /** Commit only just before a new user turn, while its predecessor and workspace still match. */
+  useCodexSegment(botId: string, conv: string, text: string): boolean {
+    const prepared = this.codexSegments.get(conv);
+    if (!prepared?.handoff || !text.trim() || text.startsWith("/") || continuesSegment(text)) return false;
+    const native = this.idleCodexSegment(botId, conv);
+    const last = this.o.store.listMessages(conv, 1)[0];
+    if (!native || native.sessionId !== prepared.sessionId || native.threadId !== prepared.threadId ||
+        prepared.signature !== (this.o.workspaces?.signature(botId) ?? "") || last?.id !== prepared.messageId) return false;
+    if (!this.o.store.rotateAgentSession(conv, prepared.sessionId, "automatic", prepared.handoff)) return false;
+    this.codexSegments.delete(conv);
+    this.note(conv, "switch", "native automatic handoff");
+    return true;
+  }
+
+  private idleCodexSegment(botId: string, conv: string) {
+    const host = this.hosts.get(botId);
+    if (host?.engine !== "codex" || !this.settings(botId).steward.enabled || this.turnsInProgress.has(conv) ||
+        this.approvals.pendingChat(conv).length || this.tasks?.working(conv).length) return;
+    const native = host.nativeStatus(conv);
+    if (!native.threadId || !native.sessionId || native.running || native.mode === "plan" ||
+        (native.goal && native.goal.status !== "complete")) return;
+    return native;
   }
 
   /** /new：主动开新段（保留记忆，生成交接便条）。 */
@@ -628,9 +692,8 @@ export class AgentManager {
     }
     if (!handoff) handoff = recentTranscript(lines.slice(-6), 4000);
     handoff = handoff.slice(0, 4000);
-    this.o.store.archiveSegment(conv, sessionId, reason, handoff);
-    if (this.o.store.getAgentSession(conv) === sessionId) this.o.store.clearAgentSession(conv);
-    this.o.store.setKV(`seed:${conv}`, handoff);
+    if (!this.o.store.rotateAgentSession(conv, sessionId, reason, handoff)) return;
+    this.codexSegments.delete(conv);
     this.judgedAt.delete(sessionId);
     this.note(conv, "switch", reason);
     // 旧段上还没回报的压缩（/new 不等闸门）不用再等
@@ -927,6 +990,7 @@ export class AgentManager {
     this.endCompaction((c) => c.conv === conversationId);
     this.o.store.clearAgentSession(conversationId);
     this.o.store.setKV(`seed:${conversationId}`, "");
+    this.codexSegments.delete(conversationId);
     this.mediaGrants.delete(conversationId);
     for (const r of this.approvals.pendingChat(conversationId)) this.approvals.cancel(r.id, "reset");
   }
@@ -1031,7 +1095,7 @@ export class AgentManager {
       steer: (botId, sessionId, id, text) => this.hosts.get(botId)?.steerTask(sessionId, id, text) ?? Promise.resolve(false),
       stop: async (botId, sessionId) => void (await this.hosts.get(botId)?.stopTask(sessionId)),
       cancel: async (botId, sessionId) => void (await this.hosts.get(botId)?.cancelTask(sessionId)),
-      quiet: (botId, sessionId) => this.hosts.get(botId)?.taskQuiet(sessionId) ?? Promise.resolve({ quiet: true }),
+      quiet: (botId, sessionId) => this.hosts.get(botId)?.taskQuiet(sessionId) ?? Promise.reject(new Error("Task host unavailable")),
       runEnded: (botId) => void this.hosts.get(botId)?.restartIfStale().catch(() => undefined),
       sessionBytes: (botId, taskId) => this.host(botId).taskSessionBytes(taskId),
       removeSessions: (botId, taskId) => this.host(botId).removeTaskSessions(taskId),
@@ -1062,30 +1126,42 @@ export class AgentManager {
 
   private async ask(b: any): Promise<{ id: string }> {
     const botId = String(b?.botId ?? "");
-    if (!this.hosts.has(botId)) throw new Error("unknown bot");
-    const sessionId = this.hosts.get(botId)?.resolveSessionId(String(b?.sessionId ?? "")) ?? String(b?.sessionId ?? "");
+    const host = this.hosts.get(botId);
+    if (!host) throw new Error("unknown bot");
+    const sessionId = host.resolveSessionId(String(b?.sessionId ?? ""));
+    const root = host.taskRootOf(sessionId);
+    const rejected = () => ({ id: `${AUTO_REJECT}${crypto.randomUUID()}` });
+    const live = () => !root || (this.tasks && !this.tasks.nativeSessionConfig({ botId, sessionId: root }).error);
+    if (!live()) return rejected();
     const conversationId = this.resolveConversation(botId, sessionId);
+    const chat = this.o.store.conversationForSession(sessionId);
     // 后台任务里来的：记下是哪个任务、哪个 run，由任务服务推给用户；没人在旁边看，等 12 小时
-    const t = this.o.store.conversationForSession(sessionId) ? undefined : this.taskOf(botId, sessionId);
-    // 规则（3d）：观察时一律自动拒绝，记成「需要批准：…」；执行时进「需要你」，等 1 小时
-    const rule = t || this.o.store.conversationForSession(sessionId) ? undefined : this.ruleOf(botId, sessionId);
+    const t = chat ? undefined : this.taskOf(botId, sessionId);
+    const rule = t || chat ? undefined : this.ruleOf(botId, sessionId);
     const task = t ? { taskId: t.taskId, runId: t.runId, ttlMs: TASK_APPROVAL_TTL_MS } : rule ? { ruleId: rule.ruleId, runId: rule.runId, ttlMs: RULE_APPROVAL_TTL_MS } : {};
-    if (b?.kind === "question" && !rule) {
+    if (b?.kind === "question" && rule?.mode !== "observe") {
       const qs = (Array.isArray(b.questions) ? b.questions : []) as QuestionItem[];
       const row = this.approvals.create({ kind: "question", botId, conversationId, sessionId, tool: "ask_user_question", detail: qs.map((q) => q.question).join(" / "), reason: "", payload: JSON.stringify(qs), ...task });
       return { id: row.id };
     }
-    const host = this.hosts.get(botId)!;
     const callId = String(b?.callId ?? "");
     let call = callId ? host.calls.get(callId) : undefined;
-    for (let i = 0; !call && callId && i < 10; i++) {
+    const operation = () => b?.kind === "approval" && OPERATION_TOOLS.has(String(b.toolName || call?.name || "").toLowerCase());
+    const skipDetail = operation() && rule?.mode !== "observe" && this.settings(botId).permission === "full";
+    for (let i = 0; !call && callId && !skipDetail && i < 10; i++) {
       await new Promise((r) => setTimeout(r, 50));
       call = host.calls.get(callId);
     }
-    // 观察时（规则会话里也没人能回答提问）：不建审批，直接拒绝，记成「需要批准：…」
-    if (rule && (rule.mode === "observe" || b?.kind === "question")) {
+    // 等待工具详情期间可能已切换工作区或结束这一轮。
+    if (this.hosts.get(botId) !== host || !live()) return rejected();
+    if (rule?.mode === "observe") {
       this.tasks!.wouldNeedApproval(rule.runId, call ? callDetail(call.name, call.args) : String(b?.toolName ?? b?.reason ?? ""));
-      return { id: `${AUTO_REJECT}${crypto.randomUUID()}` };
+      return rejected();
+    }
+    if (operation() && this.settings(botId).permission === "full") {
+      const ownedChat = conversationId && this.o.store.getConversation(conversationId)?.botId === botId;
+      if (!root && !ownedChat) return rejected();
+      return { id: `${AUTO_ALLOW}${crypto.randomUUID()}` };
     }
     const tool = String(b?.toolName ?? call?.name ?? "tool");
     const row = this.approvals.create({
@@ -1104,6 +1180,7 @@ export class AgentManager {
   private async wait(b: any): Promise<Record<string, unknown>> {
     const id = String(b?.id ?? "");
     if (id.startsWith(AUTO_REJECT)) return { done: true, outcome: "rejected", answer: null };
+    if (id.startsWith(AUTO_ALLOW)) return { done: true, outcome: "allowed-once" };
     const row = await this.approvals.wait(id, Math.min(Number(b?.timeoutMs) || 20_000, 25_000));
     if (!row) return { done: true, outcome: "rejected", answer: null };
     if (row.status === "pending") return { done: false };

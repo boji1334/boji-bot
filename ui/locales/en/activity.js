@@ -1,5 +1,8 @@
 // activity · en
 export default {
+  commandRunActive: "Running commands · {count} total",
+  commandRunFinished: "Ran {count} command(s)",
+  commandRunErrors: "{count} failed",
   "streamMessageTyping": "Writing reply",
   "streamMessageComplete": "This message has been written",
   "streamMessageInterrupted": "Output interrupted; received text is shown above",
@@ -39,6 +42,7 @@ export default {
   stepFor: "{step}, {d} so far",
   "processRecords": "Turn activity",
   "processCount": "Activity · {count} records",
+  "turnCommands": "This turn’s commands · {count}",
   "progressHistory": "Earlier updates · {count}",
   "olderUpdates": "Show {count} earlier updates",
   "olderOperations": "Show {count} earlier operations",

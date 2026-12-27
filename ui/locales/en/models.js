@@ -16,6 +16,8 @@ export default {
   useCustom: "Use “{id}”",
   customId: "Custom model ID",
   none: "No models available: your account doesn't have any models enabled yet",
+  speed: "Speed",
+  persistentHint: "Starting next turn, Codex can work for up to 24 hours. Turn off to restore the previous reasoning effort.",
   effort: {
     name: "Reasoning effort",
     auto: "Auto",

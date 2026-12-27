@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import http from "node:http";
 import { beforeEach, afterEach, it, expect } from "vitest";
-import { Store } from "../src/store/db.js";
+import { Store, groupPeer } from "../src/store/db.js";
 import { LiveTurns, type LiveTurn } from "../src/web/live.js";
 import { GroupWeb } from "../src/web/group-service.js";
 import type { App } from "../src/app.js";
@@ -16,7 +16,7 @@ beforeEach(async () => {
   store.createBot({ id: "a", name: "小红" }); store.createBot({ id: "b", name: "小蓝" });
   groupId = store.createGroup("并行验收", ["a", "b"]).id;
   live = new LiveTurns(store); turns = [];
-  service = new GroupWeb({ app: { store } as App, live, publicMessage: (m) => m, publicApproval: (r) => r,
+  service = new GroupWeb({ app: { store, tasks: {groupBackground: {isReceipt: () => false, linkForeground() {}, latest: () => 0}}, config: { llm: { defaultModel: "global/model" } } } as unknown as App, live, publicMessage: (m) => m, publicApproval: (r) => r,
     stopConversation: (id) => live.stop(id) > 0,
     runLive: async (turn) => {
       await turn.apply({ type: "stream.update", text: turn.botId + " 独立输出" });
@@ -37,11 +37,62 @@ afterEach(async () => {
   server.closeAllConnections(); await new Promise<void>((r) => server.close(() => r()));
   store.close(); fs.rmSync(dir, { recursive: true, force: true });
 });
-const req = async (suffix = "", body?: unknown) => {
-  const r = await fetch(origin + suffix, body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+const req = async (suffix = "", body?: unknown, method = "POST") => {
+  const r = await fetch(origin + suffix, body === undefined ? {} : { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   return { status: r.status, data: await r.json() as any };
 };
+it("rejects unavailable Orca recipients before saving the group message", async () => {
+  const response = await req("/messages", { text: "@已离群 请看看" });
+  expect(response.status).toBe(400);
+  expect(store.listGroupMessages(groupId)).toHaveLength(0);
+  expect(turns).toHaveLength(0);
+});
 const start = async () => { await req("/messages", { text: "@所有人 分别处理" }); await expect.poll(() => turns.length).toBe(2); };
+it("starts three peer checks while the sender is active and resumes it once after all three replies", async () => {
+  store.createBot({ id: "c", name: "C" });
+  store.createBot({ id: "d", name: "D" });
+  store.updateGroup(groupId, { members: ["a", "b", "c", "d"] });
+  await req("/messages", { text: "@小红 请三人独立核对" });
+  await expect.poll(() => turns.length).toBe(1);
+  const [sender] = service.groups.deliveries.pending(groupId, "started");
+  for (const to of ["小蓝", "C", "D"]) {
+    const receipt = service.groups.sendPeer(groupId, "a", {
+      room_turn: sender.id, type: "question", to, message: `check ${to}`,
+    });
+    expect(receipt.error).toBeUndefined();
+  }
+  expect(service.groups.currentIds(groupId).sort()).toEqual(["a", "b", "c", "d"]);
+  await expect.poll(() => turns.length).toBe(4);
+  turns[0].finish("waiting");
+  turns[3].finish("D checked");
+  turns[1].finish("B checked");
+  await expect.poll(() => service.groups.currentIds(groupId)).toEqual(["c"]);
+  expect(turns).toHaveLength(4);
+  turns[2].finish("C checked");
+  await expect.poll(() => turns.length).toBe(5);
+  expect(turns[4].turn.botId).toBe("a");
+  turns[4].finish("combined");
+  await expect.poll(() => service.groups.isRunning(groupId)).toBe(false);
+  expect(turns).toHaveLength(5);
+});
+it("persists a model for one member in one group and uses its conversation for the next turn", async () => {
+  const direct = store.ensureConversation("a", "web", "console");
+  store.setConversationModel(direct.id, "direct/model");
+  expect((await req()).data.memberModels).toEqual([
+    { botId: "a", model: "", effective: "global/model" },
+    { botId: "b", model: "", effective: "global/model" },
+  ]);
+  expect((await req("/model", { botId: "outside", model: "invalid" }, "PUT")).status).toBe(400);
+  expect((await req("/model", { botId: "a", model: {} }, "PUT")).status).toBe(400);
+  expect((await req("/model", { botId: "a", model: " provider/model " }, "PUT")).status).toBe(200);
+  expect((await req()).data.memberModels[0]).toEqual({ botId: "a", model: "provider/model", effective: "provider/model" });
+  expect(store.getConversation(direct.id)?.model).toBe("direct/model");
+  expect(store.getConversation(`b:web:${groupPeer(groupId)}`)).toBeUndefined();
+  await req("/messages", { text: "@小红 回复" });
+  await expect.poll(() => turns.length).toBe(1);
+  expect(store.getConversation(turns[0].turn.conversationId)?.model).toBe("provider/model");
+  expect((await req("/model", { botId: "a", model: "" }, "PUT")).data.memberModels[0].effective).toBe("global/model");
+});
 it("GET 恢复全部回合，结束 A 保留 B，历史不重复", async () => {
   await start();
   let d = (await req()).data;

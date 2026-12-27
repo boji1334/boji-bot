@@ -15,6 +15,8 @@ export default {
   "useCustom": "‘{id}’ 사용",
   "customId": "사용자 지정 모델 ID",
   "none": "사용 가능한 모델이 없습니다. 계정에 아직 활성화된 모델이 없습니다",
+  speed: "속도",
+  persistentHint: "다음 턴부터 Codex가 최대 24시간 작업합니다. 끄면 이전 추론 강도로 돌아갑니다.",
   effort: {
     name: "추론 강도",
     auto: "자동",

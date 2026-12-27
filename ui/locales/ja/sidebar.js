@@ -1,5 +1,6 @@
 // Authored localization. Keep technical identifiers unchanged.
 export default {
+  reorderHint: "アバターを長押ししてドラッグすると並べ替えられます",
   switchLight: "ライトモードに切り替え",
   switchDark: "ダークモードに切り替え",
   "localUser": "ローカルユーザー",

@@ -38,8 +38,8 @@ describe('automatic connector SSH selection', () => {
   it('does not trust key order: validates the first match, then uses the second only after successful authentication', async () => {
     const first = key('id_ed25519_vps192'), second = key('id_ed25519'), unrelated = key('id_ed25519_unrelated_cloud');
     const used: string[] = [];
-    const config = await ssh.discoverSsh('http://192.0.2.10:13600', { home: dir, run: async (args: string[]) => {
-      if (args.includes('-G')) return { ...success, stdout: metadata('192.0.2.10', [second]) };
+    const config = await ssh.discoverSsh('http://192.0.2.43:13600', { home: dir, run: async (args: string[]) => {
+      if (args.includes('-G')) return { ...success, stdout: metadata('192.0.2.43', [second]) };
       const file = args[args.indexOf('-i') + 1]; used.push(file); return file === second ? success : denied;
     } });
     expect(used).toEqual([first, second]); expect(config.identity).toBe(second); expect(used).not.toContain(unrelated);
@@ -187,7 +187,7 @@ describe('connector runtime reuse', () => {
 
 
 describe('real wizard interaction with isolated autostart boundary', () => {
-  it.skipIf(Number(process.versions.node.split('.')[0]) < 24)('asks only for the web code on first setup, then keeps pairing and skips npm on the second run', async () => {
+  it('asks only for the web code on first setup, then keeps pairing and skips npm on the second run', async () => {
     const { root } = installedRuntime(), state = path.join(dir, 'wizard-state'), hooks = path.join(dir, 'mock-autostart.mjs');
     fs.mkdirSync(state);
     const intercepted = path.join(dir, 'autostart-boundary.jsonl');

@@ -1,4 +1,4 @@
-/** Export the original robot icon to desktop/package/browser icon formats without changing its artwork. */
+/** Export the custom cat logo to desktop/package/browser icon formats without changing its artwork. */
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
@@ -14,9 +14,9 @@ if (!process.versions.electron) {
   const { app, nativeImage } = require('electron');
   app.disableHardwareAcceleration();
   app.whenReady().then(() => {
-    const source = nativeImage.createFromPath(path.join(root, 'assets/branding/boji-bot.png'));
+    const source = nativeImage.createFromPath(path.join(root, 'assets/branding/boji-cat.png'));
     const { width, height } = source.getSize();
-    if (source.isEmpty() || width !== height || width < 1024) throw new Error('Expected a square Boji Bot logo of at least 1024 pixels.');
+    if (source.isEmpty() || width !== height || width < 1024) throw new Error('Expected a square cat logo of at least 1024 pixels.');
     const images = new Map();
     const png = size => {
       if (!images.has(size)) images.set(size, source.resize({ width: size, height: size, quality: 'best' }).toPNG());
@@ -69,7 +69,7 @@ if (!process.versions.electron) {
 
     // Confirm that Electron's Windows icon loader accepts the actual generated ICO.
     if (nativeImage.createFromPath(path.join(root, 'assets/icon.ico')).isEmpty()) throw new Error('Generated ICO did not load.');
-    console.log(JSON.stringify({ source:'assets/branding/boji-bot.png', sourceSize:width, generated:outputs, icoFrames:sizes }));
+    console.log(JSON.stringify({ source:'assets/branding/boji-cat.png', sourceSize:width, generated:outputs, icoFrames:sizes }));
     app.quit();
   }).catch(error => {
     console.error(error.stack || error.message);

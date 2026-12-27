@@ -10,6 +10,9 @@ export function previewKind(file) {
   if (isMarkdownFile(file)) return "markdown";
   if (file.image || /\.(png|jpe?g|gif|webp|bmp|avif|ico)$/i.test(name)) return "image";
   if (/\.pdf$/i.test(name)) return "pdf";
+  if (/\.docx$/i.test(name)) return "docx";
+  if (/\.pptx$/i.test(name)) return "pptx";
+  if (/\.xlsx$/i.test(name)) return "xlsx";
   if (/\.zip$/i.test(name)) return "zip";
   if (/\.csv$/i.test(name)) return "csv";
   if (/\.tsv$/i.test(name)) return "tsv";
@@ -17,21 +20,32 @@ export function previewKind(file) {
   return "details";
 }
 
+// Restored drafts can temporarily contain metadata rather than actual bytes.
+export const canPreviewDraft = item => !item?.pending && !item?.missing && item?.file instanceof Blob;
+const rasterMime = /^image\/(?:png|jpe?g|gif|webp|avif|bmp|x-ms-bmp|x-icon|vnd\.microsoft\.icon|hei[cf])$/i;
+export function previewDraftAttachment(item, opener) {
+  if (!canPreviewDraft(item)) return;
+  const localFile = item.file;
+  const file = {name: localFile.name, size: localFile.size, image: rasterMime.test(localFile.type)};
+  window.dispatchEvent(new CustomEvent("amb-file-preview", {detail: {file, localFile, draftId: item.id, opener}}));
+}
+
 export function previewFile(file, conv, opener) {
   window.dispatchEvent(new CustomEvent("amb-file-preview", {detail: {file, conv, opener}}));
 }
 
-export async function readPreviewBytes(response, signal) {
+export async function readPreviewBytes(response, signal, limit = PREVIEW_LIMIT) {
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-  if (Number(response.headers.get("content-length")) > PREVIEW_LIMIT) {
+  if (Number(response.headers.get("content-length")) > limit) {
     await response.body?.cancel().catch(() => {});
     throw new Error("PREVIEW_SIZE");
   }
   const reader = response.body?.getReader?.();
   if (!reader) {
     const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.length > PREVIEW_LIMIT) throw new Error("PREVIEW_SIZE");
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    if (bytes.length > limit) throw new Error("PREVIEW_SIZE");
     return bytes;
   }
   const chunks = [];
@@ -42,7 +56,7 @@ export async function readPreviewBytes(response, signal) {
       const {done, value} = await reader.read();
       if (done) break;
       size += value.length;
-      if (size > PREVIEW_LIMIT) throw new Error("PREVIEW_SIZE");
+      if (size > limit) throw new Error("PREVIEW_SIZE");
       if (value.length) chunks.push(value);
     }
     const bytes = new Uint8Array(size);
@@ -99,11 +113,11 @@ export function previewTable(text, separator) {
   return {rows, truncated};
 }
 
-export function previewZip(bytes) {
+export function previewZipDirectory(bytes, maxEntries = MAX_ENTRIES) {
   const decoder = new TextDecoder();
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const invalid = () => new Error("PREVIEW_FORMAT");
-  // Read the directory only. The preview never decompresses or opens archive members.
+  // The central directory also describes members that use a ZIP data descriptor.
   for (let end = bytes.length - 22; end >= Math.max(0, bytes.length - 65557); end--) {
     if (view.getUint32(end, true) !== 0x06054b50 || end + 22 + view.getUint16(end + 20, true) !== bytes.length) continue;
     const count = view.getUint16(end + 10, true);
@@ -112,15 +126,26 @@ export function previewZip(bytes) {
     if (view.getUint32(end + 4, true) !== 0 || count !== view.getUint16(end + 8, true) || limit > end) throw invalid();
     const entries = [];
     let offset = start;
-    for (let i = 0; i < Math.min(MAX_ENTRIES, count); i++) {
+    for (let i = 0; i < Math.min(maxEntries, count); i++) {
       if (offset + 46 > limit || view.getUint32(offset, true) !== 0x02014b50) throw invalid();
       const length = view.getUint16(offset + 28, true);
       const next = offset + 46 + length + view.getUint16(offset + 30, true) + view.getUint16(offset + 32, true);
-      if (next > limit) throw invalid();
-      entries.push(decoder.decode(bytes.subarray(offset + 46, offset + 46 + length)));
+      if (next > limit || view.getUint16(offset + 34, true) !== 0) throw invalid();
+      entries.push({
+        name: decoder.decode(bytes.subarray(offset + 46, offset + 46 + length)),
+        flags: view.getUint16(offset + 8, true), method: view.getUint16(offset + 10, true),
+        crc: view.getUint32(offset + 16, true), packed: view.getUint32(offset + 20, true),
+        size: view.getUint32(offset + 24, true), offset: view.getUint32(offset + 42, true),
+      });
       offset = next;
     }
-    return {entries, truncated: count > entries.length};
+    return {entries, directoryStart: start, truncated: count > entries.length};
   }
   throw invalid();
+}
+
+export function previewZip(bytes) {
+  // ZIP previews only list filenames. They never open archive members.
+  const {entries, truncated} = previewZipDirectory(bytes);
+  return {entries: entries.map(entry => entry.name), truncated};
 }

@@ -12,7 +12,9 @@ try {
   if (error.code !== 'EEXIST') throw error;
 }
 const tokenInfo = fs.lstatSync(tokenFile);
-if (!tokenInfo.isFile() || (tokenInfo.mode & 0o077) !== 0) {
+// Windows uses the data directory's ACL instead of POSIX group/other mode bits.
+const publicMode = process.platform !== 'win32' && (tokenInfo.mode & 0o077) !== 0;
+if (!tokenInfo.isFile() || publicMode) {
   throw new Error('The UI token must be a regular file with permissions 0600: ' + tokenFile);
 }
 const token = fs.readFileSync(tokenFile, 'utf8').trim();

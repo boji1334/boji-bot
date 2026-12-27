@@ -43,7 +43,7 @@ export function OfficeDesk({ id, state = "idle", vacant = false }) {
     <path fill="var(--office-chair-light)" d="M100 84h44v40h-44z" />
     <path fill="var(--office-chair)" d="M112 130h20v20h-20zM100 148h44v4h-44zM100 152h8v4h-8zM136 152h8v4h-8z" />
     ${!vacant && html`<g class="office-person">
-      <path fill="var(--office-shirt)" d="M108 94h28v8h8v26h-44v-26h8z" />
+      <path fill="var(--office-shirt, var(--muted))" d="M108 94h28v8h8v26h-44v-26h8z" />
       <g class="office-head">
         <path fill="var(--office-hair)" d="M108 54h28v4h4v28h-4v4h-28v-4h-4V58h4z" />
         <path fill="var(--office-skin)" d="M108 66h28v20h-4v8h-20v-8h-4zM104 74h4v8h-4zM136 74h4v8h-4z" />
@@ -52,7 +52,7 @@ export function OfficeDesk({ id, state = "idle", vacant = false }) {
         <path fill="var(--office-blush)" d="M108 82h6v2h-6zM130 82h6v2h-6z" />
         <path fill="var(--office-ink)" d="M120 84h8v2h-8z" />
       </g>
-      ${waiting && html`<g class="office-raised-hand"><path fill="var(--office-shirt)" d="M136 98h12V80h8v28h-20z" /><path fill="var(--office-skin)" d="M148 64h8v4h4v12h-12z" /></g>`}
+      ${waiting && html`<g class="office-raised-hand"><path fill="var(--office-shirt, var(--muted))" d="M136 98h12V80h8v28h-20z" /><path fill="var(--office-skin)" d="M148 64h8v4h4v12h-12z" /></g>`}
     </g>`}
     <path fill="var(--office-desk-top)" d="M34 108h172v24H34z" />
     <path fill="var(--office-desk-light)" d="M34 108h172v4H34z" />

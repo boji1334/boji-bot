@@ -1,9 +1,14 @@
 import { IOS_ORIGIN } from "../mobile/apns.js";
 import { COMPLETION_DEVICE, COMPLETION_ENROLL, COMPLETION_RESULT, CompletionHttpError } from "../mobile/completion.js";
+import { orcaRelease } from "./orca-release.js";
 import { nativeMode } from "../agent/native-controls.js";
+import { GPU_PATH, GpuMonitor } from "./gpu-monitor.js";
+import { gpuBotTag } from "../agent/gpu-tag.js";
+import { presentStoredActivity } from "../agent/activity.js";
 import { goalChange } from "../agent/goals.js";
 import { resolveSkillSelection } from "../agent/skills.js";
 import { WebUploads, UploadError } from "./uploads.js";
+import { consoleInputText, replayConsoleParts, retainedMessageFiles } from "./chat-input.js";
 import { storeInbound } from "../core/runtime.js";
 import { officeSnapshot } from "./office.js";
 import { workspaceApi } from '../workspaces/api.js';
@@ -20,6 +25,7 @@ import type { PlatformError } from "../channels/messenger/transport.js";
 import { findAppRoot } from "../magpie/supervisor.js";
 import { botAppApi, serveBotAppStatic } from "./botapp.js";
 import { createStaticFileHandler } from "./static-files.js";
+import { collectHostMemorySnapshot, validHostMemorySnapshot, type HostMemorySnapshot } from "./host-memory.js";
 import { logFilePath, logger, readLogTail, registerSecret } from "../log.js";
 import { diagnosticsReport, safeStatus, testAgent, testModel } from "../diagnostics.js";
 import { REASONING_EFFORTS, ZOOMS, normalizeLowBalance, saveConfigFile } from "../config.js";
@@ -35,6 +41,9 @@ import { botWorkspace, describeFile, resolveFile, runnable, sendFile } from "./f
 import { connectionFromPids } from "../agent/peer-guard.js";
 import { type ApprovalRow, type Message, type Store } from "../store/db.js";
 import { GroupWeb, GroupHttpError } from "./group-service.js";
+import { handleWebPush, publicPushAsset } from "../notifications/web-api.js";
+import { CollaborationError } from "../core/collaboration-protocol.js";
+import { resolveGroupAttachment } from "./group-attachments.js";
 import { defaultLine } from "../agent/approvals.js";
 import { normalizeSettings } from "../agent/settings.js";
 import { SEARCH_PROVIDERS, normalizeSearxUrl, type SearchProvider } from "../agent/search.js";
@@ -127,6 +136,7 @@ function sendMarkdown(res: http.ServerResponse, title: string, text: string): vo
 function publicBot(b: NonNullable<ReturnType<App["store"]["getBot"]>>) {
   return {
     id: b.id,
+    gpuTag: gpuBotTag(b.id),
     name: b.name,
     systemPrompt: b.systemPrompt,
     defaultModel: b.defaultModel,
@@ -143,6 +153,10 @@ function publicMessage(m: Message) {
   return m.files ? { ...m, files: m.files.map((p) => describeFile(p)) } : m;
 }
 
+function publicConsoleMessage(m: Message) {
+  return publicMessage(m.role === "user" ? { ...m, inputText: consoleInputText(m) } : m);
+}
+
 /** 网页“测试对话”渠道：收集输出 */
 class CollectReply implements ReplySession {
   text = "";
@@ -156,14 +170,19 @@ class CollectReply implements ReplySession {
 }
 
 /** 网页控制台对话：每个机器人一个固定会话 <botId>:web:console */
-function webEvent(botId: string, text: string, conversation: InboundEvent["conversation"] = { kind: "dm", id: "console" }): InboundEvent {
+function webEvent(
+  botId: string,
+  text: string,
+  conversation: InboundEvent["conversation"] = { kind: "dm", id: "console" },
+  parts: InboundEvent["parts"] = [{ type: "text", text }],
+): InboundEvent {
   return {
     id: crypto.randomUUID(),
     channel: "web",
     botId,
     conversation,
     sender: { id: "owner", name: "控制台" },
-    parts: [{ type: "text", text }],
+    parts,
     replyHandle: {},
     receivedAt: Date.now(),
   };
@@ -223,6 +242,8 @@ export async function startWebServer(app: App, opts: { port?: number; host?: str
   const cfg = app.config;
   const host = opts.host ?? cfg.ui.host;
   const uiDir = path.join(findAppRoot(), "ui");
+  const hostMemoryFiles = [path.join(uiDir, "host-memory.json"), path.join(cfg.dataDir, "host-memory.json")];
+  let hostMemorySnapshot: HostMemorySnapshot | null = null;
   const vendor = vendorFiles();
   // 非回环地址（如 Docker 0.0.0.0）必须带访问令牌；未配置则生成并写入数据目录（不打印到日志）
   let token = cfg.ui.token;
@@ -238,6 +259,7 @@ export async function startWebServer(app: App, opts: { port?: number; host?: str
   }
   registerSecret(token);
   const browserTokenLogin = createTokenLogin(token);
+  let gpuMonitor: GpuMonitor | undefined;
   const uploads = new WebUploads(cfg.dataDir, { onCleanup: result => log.info("expired temporary uploads removed", result) });
   let mediaTurns = 0;
   async function prepareChat(req: http.IncomingMessage, id: string) {
@@ -290,7 +312,7 @@ export async function startWebServer(app: App, opts: { port?: number; host?: str
         }
       } finally { await batch.release(); }
     }
-      return { text, ev, userFiles, releaseMedia };
+      return { text, ev, userFiles, releaseMedia, delivery: b.delivery === "steer" ? "steer" as const : "queue" as const };
     } catch (e) { releaseMedia(); throw e; }
   }
 
@@ -312,11 +334,14 @@ export async function startWebServer(app: App, opts: { port?: number; host?: str
   });
 
   /** 排进会话队列交给运行时；结束时先移出登记，再通知发消息的请求和所有接上的界面。不抛错 */
-  async function runLive(t: LiveTurn, ev: InboundEvent, out: ReplySession = t): Promise<void> {
+  async function runLive(t: LiveTurn, ev: InboundEvent, out: ReplySession = t, existingUserMessageId?: number): Promise<void> {
     let err: Error | undefined;
     await app.queue.run(t.conversationId === consoleConvId(t.botId) ? `web:${t.botId}:console` : `web:${t.conversationId}`, async () => {
       try {
-        await app.runtime.handle(ev, out, { signal: t.abort.signal });
+        const isConsole = t.conversationId === consoleConvId(t.botId);
+        await app.runtime.handle(ev, out, { signal: t.abort.signal, existingUserMessageId, followup: t.followup,
+          ...(isConsole ? { inputText: t.userText, onUserStored: (id: number) => t.markUserStored(id) } : {}),
+        });
       } catch (e) {
         err = e as Error;
       }
@@ -327,7 +352,7 @@ export async function startWebServer(app: App, opts: { port?: number; host?: str
     } else live.end(t, "done", { conversationId: t.conversationId });
   }
 
-  const groupWeb = new GroupWeb({ app, live, runLive, stopConversation, publicMessage, publicApproval });
+  const groupWeb = new GroupWeb({ app, uploads, live, runLive, stopConversation, publicMessage, publicApproval });
   /** 停止会话里在处理的消息：网页的（含排队的）和其它渠道的都停 */
   function stopConversation(convId: string): boolean {
     const n = live.stop(convId);
@@ -356,6 +381,7 @@ export async function startWebServer(app: App, opts: { port?: number; host?: str
     if (req.method === "PUT" && url.pathname === COMPLETION_DEVICE) return true;
     if (!token) return true;
     if (browserTokenLogin(req, url, res)) return false;
+    if ((req.method === "GET" || req.method === "HEAD") && publicPushAsset(url.pathname)) return true;
     // 目录 Bot 的界面跑在不透明来源的沙箱里，带不上 Cookie；这条路径下只有静态文件，没有用户数据（web/botapp.ts）
     if (url.pathname.startsWith("/amb/botapp/") && (req.method === "GET" || req.method === "HEAD")) return true;
     const cookie = String(req.headers.cookie || "");
@@ -379,8 +405,10 @@ export async function startWebServer(app: App, opts: { port?: number; host?: str
     const p = url.pathname.slice("/amb/api".length);
     const m = req.method || "GET";
     const seg = p.split("/").filter(Boolean);
-    // JSON writes and the one raw upload route both require non-simple content types (CORS preflight).
-    const rawUpload = m === "POST" && seg.length === 4 && seg[0] === "bots" && seg[2] === "chat" && seg[3] === "uploads";
+    // JSON writes and binary upload routes both require non-simple content types (CORS preflight).
+    const rawUpload = m === "POST" && (
+      seg.length === 4 && seg[0] === "bots" && seg[2] === "chat" && seg[3] === "uploads"
+      || seg.length === 3 && seg[0] === "groups" && seg[2] === "uploads");
     if (rawUpload && (!/^application\/octet-stream\s*(;|$)/i.test(String(req.headers["content-type"] || "").trim()) || !req.headers["x-upload-name"])) throw new HttpError(415, "附件上传需要二进制类型和文件名");
     if (!rawUpload && (m === "POST" || m === "PUT" || m === "PATCH") && !/^application\/json\s*(;|$)/i.test(String(req.headers["content-type"] || "").trim())) {
       throw new HttpError(415, t("web.needJson"));
@@ -405,6 +433,8 @@ export async function startWebServer(app: App, opts: { port?: number; host?: str
       return send(res, 200, publicMessage(message));
     }
 
+    if (seg[0] === "web-push") return handleWebPush(req, res, p, app.webCompletion, !!token);
+
     if (await workspaceApi(app,req,res,url,seg,() => readJson(req),send)) return;
 
     if (seg[0] === "catalog" || (seg[0] === "bots" && seg[2] === "app")) {
@@ -422,6 +452,11 @@ export async function startWebServer(app: App, opts: { port?: number; host?: str
       });
       if (handled) return;
     }
+    if (gpuMonitor && url.pathname === GPU_PATH) {
+      if (m !== "GET") return send(res, 405, { error: "GET required" });
+      return send(res, 200, gpuMonitor.view());
+    }
+
     if (p === "/status" && m === "GET") {
       const mp = app.magpie;
       return send(res, 200, {
@@ -438,9 +473,81 @@ export async function startWebServer(app: App, opts: { port?: number; host?: str
     if (p === "/update" && m === "GET") return send(res, 200, app.updates.status());
     if (p === "/models" && m === "GET") {
       try {
-        return send(res, 200, { models: await app.runtime.listModels(true), providers: app.customProviders.list().map(({ id, name }) => ({ id, name })) });
+        const enabled = new Set(app.customProviders.enabledModels());
+        const upstreamIds = new Set([...enabled].map(id => id.slice(id.indexOf("/") + 1)));
+        const models = (await app.runtime.listModels(true)).filter(id => {
+          if (id.startsWith("auto/")) return !upstreamIds.has(id.slice(5));
+          return !/^custom-[a-f0-9]{24}\//.test(id) || enabled.has(id);
+        });
+        return send(res, 200, { models, providers: app.customProviders.list().map(({ id, name }) => ({ id, name })) });
       } catch (e) {
         return send(res, 200, { models: [], error: (e as Error).message });
+      }
+    }
+    if (p === "/antigravity" && m === "GET") {
+      const models = await app.antigravity.listModels().catch(() => []);
+      return send(res, 200, { status: await app.antigravity.status(), models });
+    }
+    if (p === "/antigravity/refresh" && m === "POST") {
+      const models = await app.antigravity.refreshModels();
+      return send(res, 200, { status: await app.antigravity.status(), models });
+    }
+    if (p === "/antigravity/test" && m === "POST") {
+      const body = await readJson(req);
+      const models = await app.antigravity.listModels();
+      const model = typeof body.model === "string" && models.includes(body.model) ? body.model : models[0];
+      if (!model) throw new HttpError(409, "Antigravity 没有可用模型，请先登录并刷新模型列表");
+      const text = await app.antigravity.streamChat({
+        model,
+        messages: [{ role: "user", content: "Reply with exactly AGY_OK" }],
+        signal: AbortSignal.timeout(120_000),
+      }, () => {});
+      return send(res, 200, { ok: true, model, text, status: await app.antigravity.status() });
+    }
+    if (p === "/antigravity/login" && m === "POST") {
+      const started = await app.antigravity.startLogin();
+      if (started.loginUrl) app.desktop?.openExternal(started.loginUrl);
+      return send(res, 200, { ...started.status, loginUrl: started.loginUrl, opened: !!app.desktop });
+    }
+    if (p === "/antigravity/login/complete" && m === "POST") {
+      const body = await readJson(req);
+      const code = String(body.code ?? body.link ?? "").trim();
+      if (!code) throw new HttpError(400, "请输入 Google 授权码");
+      return send(res, 200, await app.antigravity.completeLogin(code));
+    }
+    if (p === "/antigravity/logout" && m === "POST") {
+      return send(res, 200, await app.antigravity.logout());
+    }
+    if (seg[0] === "grok-build") {
+      const grok = app.grokBuild;
+      if (p === "/grok-build" && m === "GET") {
+        const status = await grok?.status() ?? { available: false, signedIn: false, models: [], loginPending: false };
+        if (status.signedIn) app.invalidateModelInfo();
+        return send(res, 200, status);
+      }
+      if (grok && m === "POST") {
+        const body = await readJson(req);
+        if (p === "/grok-build/login") return send(res, 200, await grok.startLogin());
+        if (p === "/grok-build/cancel-login") {
+          grok.cancelLogin();
+          return send(res, 200, await grok.status());
+        }
+        if (p === "/grok-build/refresh" || p === "/grok-build/logout") {
+          const status = p.endsWith("/logout") ? await grok.logout() : await grok.status(true);
+          app.invalidateModelInfo();
+          return send(res, 200, status);
+        }
+        if (p === "/grok-build/test") {
+          const models = await grok.listModels();
+          const model = typeof body.model === "string" ? body.model : models[0];
+          if (!model || !models.includes(model)) throw new HttpError(409, "请登录 Grok Build 并选择可用模型。");
+          const text = await grok.streamChat({
+            model,
+            messages: [{ role: "user", content: "Reply with exactly GROK_OK" }],
+            signal: AbortSignal.timeout(90_000),
+          }, () => {});
+          return send(res, 200, { model, text });
+        }
       }
     }
     if (p === "/modelflare/domains/test" && m === "POST") return send(res, 200, { results: await testModelflareDomains() });
@@ -646,7 +753,8 @@ export async function startWebServer(app: App, opts: { port?: number; host?: str
     // attention："需要你"的件数（侧栏那一行，没有就是 0）；needs：每个机器人几件、最早那件（机器人行的第二行）
     if (p === "/agent" && m === "GET") {
       const items = app.attention.list();
-      const snapshot = { ...app.agent.status(), busy: [...new Set([...live.bots(), ...app.runtime.busyBots()])], background: app.tasks.background(), attention: items.length, needs: app.attention.byBot(items) };
+      const snapshot = { ...app.agent.status(), busy: [...new Set([...live.bots(), ...app.runtime.busyBots()])],
+        ...app.tasks.backgroundCounts(), attention: items.length, needs: app.attention.byBot(items) };
       return send(res, 200, { ...snapshot, ...(url.searchParams.get("office") === "1" ? { office: officeSnapshot(app.store, app.workspaces, snapshot, items) } : {}) });
     }
     // —— 需要你（3b）：所有机器人里在等人的事，和对它们的操作 ——
@@ -867,14 +975,17 @@ export async function startWebServer(app: App, opts: { port?: number; host?: str
           }),
         });
       }
-      const task = seg[1] ? app.tasks.get(decodeURIComponent(seg[1])) : undefined;
+      const taskId = seg[1] ? decodeURIComponent(seg[1]) : "";
+      const detail = seg.length === 2 && m === "GET";
+      // 先等待磁盘统计，再一次性读取最新状态，扫描期间任务可能已结束或被删除。
+      const sizes = detail && taskId ? await app.tasks.sizes(taskId) : undefined;
+      const task = taskId ? app.tasks.get(taskId) : undefined;
       if (!task) throw new HttpError(404, tr("web.taskNotFound"));
-      if (seg.length === 2 && m === "GET") {
-        const runs = app.store
-          .listRuns({ taskId: task.id })
-          .map((r) => ({ id: r.id, cause: r.cause, state: r.state, outcome: r.outcome, error: r.error, costUsd: r.costUsd, queuedAt: r.queuedAt, startedAt: r.startedAt, endedAt: r.endedAt, steps: app.tasks.activity(r.id).length }));
+      if (detail) {
+        const runs = app.tasks.runHistory(task.id);
         // 来自（渠道、时间、原话）、文件夹和会话记录的大小、能不能在系统里打开文件夹（桌面版）
-        return send(res, 200, { task, runs, origin: app.tasks.origin(task.id), sizes: app.tasks.sizes(task.id), canOpen: !!app.desktop?.openPath });
+        return send(res, 200, { task, runs, goal: app.tasks.groupBackground.goal(task.id), goalHistory: app.tasks.groupBackground.history(task.id),
+          checkpoints: app.tasks.journal.recent(task.id, 12), origin: app.tasks.origin(task.id), sizes, canOpen: !!app.desktop?.openPath });
       }
       // 删掉任务：在跑的先停下，文件夹、会话记录、运行记录一起删
       if (seg.length === 2 && m === "DELETE") {
@@ -915,7 +1026,19 @@ export async function startWebServer(app: App, opts: { port?: number; host?: str
       if (seg.length === 5 && seg[2] === "runs" && seg[4] === "activity" && m === "GET") {
         const run = app.store.getRun(decodeURIComponent(seg[3]));
         if (!run || run.taskId !== task.id) throw new HttpError(404, tr("web.runNotFound"));
-        return send(res, 200, { steps: app.tasks.activity(run.id) });
+        return send(res, 200, { steps: app.tasks.activity(run) });
+      }
+      if (seg.length === 3 && seg[2] === "group-goal" && m === "POST") {
+        const b = await readJson(req);
+        if (!Number.isSafeInteger(b?.source) || typeof b.objective !== "string" ||
+            (b.watch !== undefined && typeof b.watch !== "string")) throw new HttpError(400, "请提供群消息和总目标。");
+        const run = app.store.latestRun(task.id);
+        if (!run || run.id !== b.lastRunId || (b.revision !== undefined && b.revision !== app.tasks.groupBackground.revision(task.id))) throw new HttpError(409, "任务已更新，请核对当前进度。");
+        const result = app.tasks.trackGroupGoal(task.id, {
+          source: b.source, objective: b.objective.trim(), watch: b.watch?.trim() ?? app.tasks.groupBackground.goal(task.id)?.watch ?? "",
+        });
+        if (result.error) throw new HttpError(400, result.error);
+        return send(res, 200, { task: app.tasks.get(task.id), goal: app.tasks.groupBackground.goal(task.id) });
       }
       if (seg.length === 3 && seg[2] === "stop" && m === "POST") {
         const ok = await app.tasks.stopTask(task.id, "web");
@@ -996,7 +1119,7 @@ export async function startWebServer(app: App, opts: { port?: number; host?: str
       if (seg.length === 5 && seg[2] === "runs" && seg[4] === "activity" && m === "GET") {
         const run = app.store.getRun(decodeURIComponent(seg[3]));
         if (!run || run.ruleId !== rule.id) throw new HttpError(404, t("rules.runNotFound"));
-        return send(res, 200, { steps: app.tasks.activity(run.id) });
+        return send(res, 200, { steps: app.tasks.activity(run) });
       }
       throw new HttpError(404, "not found");
     }
@@ -1076,6 +1199,7 @@ export async function startWebServer(app: App, opts: { port?: number; host?: str
       return send(res, 200, { steps: GUIDE_STEPS, ...cfg.ui.guide });
     }
     // —— 故障排查（设置 → 故障排查）：所有输出都已脱敏 ——
+    if (m === "GET" && p === "/orca-release") return send(res, 200, await orcaRelease());
     if (seg[0] === "diagnostics") {
       const sub = seg.slice(1).join("/");
       if (sub === "" && m === "GET") return send(res, 200, safeStatus(app));
@@ -1134,11 +1258,78 @@ export async function startWebServer(app: App, opts: { port?: number; host?: str
       if (seg.length === 3 && seg[2] === "messages" && m === "GET") {
         const conv = app.store.getConversation(decodeURIComponent(seg[1]));
         if (!conv) throw new HttpError(404, t("web.conversationNotFound"));
-        return send(res, 200, { conversation: conv, messages: app.store.listMessages(conv.id).map(publicMessage), canOpen: !!app.desktop?.openPath });
+        return send(res, 200, { conversation: conv, messages: (conv.id === consoleConvId(conv.botId)
+          ? visibleChatMessages(app.store.listMessages(conv.id), live.list(conv.id)).map(publicConsoleMessage)
+          : app.store.listMessages(conv.id).map(publicMessage)), canOpen: !!app.desktop?.openPath });
+      }
+      if (seg.length === 4 && seg[2] === "messages" && m === "PATCH") {
+        const conv = app.store.getConversation(decodeURIComponent(seg[1]));
+        if (!conv || conv.id !== consoleConvId(conv.botId)) throw new HttpError(404, t("web.conversationNotFound"));
+        const b = await readJson(req);
+        const messageId = Number(seg[3]);
+        const expectedEditedAt = b?.editedAt;
+        const text = typeof b?.text === "string" ? b.text.trim() : undefined;
+        if (!Number.isSafeInteger(messageId) || messageId < 1 || !Number.isSafeInteger(expectedEditedAt) || expectedEditedAt < 0 || text === undefined || text.startsWith("/")) {
+          throw new HttpError(400, "只可编辑普通消息，请检查输入内容。");
+        }
+        const readLatest = () => {
+          const latest = app.store.latestConversationInput(conv.id);
+          if (!latest || latest.id !== messageId || (latest.editedAt ?? 0) !== expectedEditedAt) {
+            throw new HttpError(409, "消息已更新，或不是最后一条用户消息。请刷新后重试。");
+          }
+          const files = retainedMessageFiles(latest.files, b.removedFiles);
+          if (files === null) throw new HttpError(400, "所选附件不属于这条消息。");
+          if ((!text && !files.length) || (text === consoleInputText(latest) && files.length === (latest.files?.length ?? 0)) || consoleInputText(latest).startsWith("/")) {
+            throw new HttpError(400, "请修改普通消息的内容后再发送。");
+          }
+          return files;
+        };
+        const checkIdle = () => {
+          if (live.list(conv.id).length || app.runtime.busySince(conv.id) !== undefined || app.agent.approvals.pendingChat(conv.id).length) {
+            throw new HttpError(409, "请等当前回复和待确认操作结束，再编辑消息。");
+          }
+          if (app.agent.available && app.store.getAgentSession(conv.id)) {
+            const native = app.agent.host(conv.botId).nativeStatus(conv.id);
+            if (native.running || native.mode === "plan" || (native.goal && native.goal.status !== "complete")) {
+              throw new HttpError(409, "请先结束当前持续目标或退出规划模式，再编辑消息。");
+            }
+          }
+        };
+        const files = readLatest();
+        checkIdle();
+        const signature = app.workspaces.signature(conv.botId);
+        app.workspaces.preflight(conv.botId, signature);
+        const ev = webEvent(conv.botId, text);
+        ev.workspaceSignature = signature;
+        let reserved = false;
+        const release = () => {
+          if (reserved) { reserved = false; mediaTurns--; }
+          for (const p of ev.parts) if (p.type === "image" || p.type === "file") p.data = undefined;
+        };
+        try {
+          if (files.length) {
+            if (mediaTurns >= 4) throw new HttpError(429, "正在处理的附件较多，请稍后重试。");
+            mediaTurns++; reserved = true;
+            try { ev.parts.push(...await replayConsoleParts(app.workspaces.directory(app.workspaces.active(conv.botId)), files)); }
+            catch (e) { if (e instanceof UploadError) throw new HttpError(e.status, e.message); throw e; }
+          }
+          // Commit without yielding after the final workspace, version and idle checks.
+          app.workspaces.preflight(conv.botId, signature);
+          readLatest();
+          checkIdle();
+          const before = app.agent.available ? app.store.contextWindow(conv.id, 24, 24_000, messageId) : [];
+          const handoff = before.length ? "以下是这次编辑之前的历史消息（仅作上下文，不是新的请求）：\n" + JSON.stringify(before) : "";
+          const edited = app.store.editLatestConversationMessage(conv.id, messageId, expectedEditedAt, eventText(ev), text, handoff, files);
+          if (!edited) throw new HttpError(409, "消息已更新，请刷新后重试。");
+          const turn = startLive(conv.botId, "");
+          turn.markUserStored(edited.id);
+          void runLive(turn, ev, turn, edited.id).finally(release).catch((e) => log.warn("edited web chat failed", { message: (e as Error).message.slice(0, 300) }));
+          return send(res, 200, { ok: true, message: publicConsoleMessage(edited) });
+        } catch (e) { release(); throw e; }
       }
       // 一条回复的代理活动记录（展开时才取）
       if (seg.length === 5 && seg[2] === "messages" && seg[4] === "activity" && m === "GET") {
-        return send(res, 200, { steps: app.store.getActivity(decodeURIComponent(seg[1]), Number(seg[3])) });
+        return send(res, 200, { steps: app.store.getActivity(decodeURIComponent(seg[1]), Number(seg[3])).map(presentStoredActivity) });
       }
       // 正在处理的回合：处理了多久、最近一次进展、到目前为止的步骤（信息面板轮询）
       if (seg.length === 3 && seg[2] === "turn" && m === "GET") {
@@ -1153,7 +1344,16 @@ export async function startWebServer(app: App, opts: { port?: number; host?: str
       // 桌面版 POST file/open 用系统的默认程序打开（打开就会运行的只在文件夹中显示），file/reveal 在文件夹中显示。
       // 只给这个会话交付过的文件和这个机器人工作区里的文件
       if (seg[2] === "file" && (seg.length === 3 ? m === "GET" : seg.length === 4 && (seg[3] === "open" || seg[3] === "reveal") && m === "POST")) {
-        const conv = app.store.getConversation(decodeURIComponent(seg[1]));
+        const conversationId = decodeURIComponent(seg[1]);
+        if (m === "GET" && conversationId.startsWith("group:")) {
+          const groupId = conversationId.slice("group:".length);
+          const file = url.searchParams.get("path") ?? "";
+          const resolved = app.store.getGroup(groupId) && app.store.hasGroupAttachment(groupId, file)
+            ? resolveGroupAttachment(cfg.dataDir, groupId, file) : undefined;
+          if (!resolved) throw new HttpError(404, t("web.fileNotFound"));
+          return sendFile(req, res, resolved);
+        }
+        const conv = app.store.getConversation(conversationId);
         if (!conv) throw new HttpError(404, t("web.conversationNotFound"));
         const desktop = app.desktop;
         if (m === "POST" && !desktop?.openPath) throw new HttpError(400, t("web.desktopOnly"));
@@ -1237,7 +1437,7 @@ export async function startWebServer(app: App, opts: { port?: number; host?: str
         const context = { signature, workspace: { id: w.id, name: w.name, deviceName: w.device.name, root: w.root }, supported: h.engine === "codex" };
         if (m === "GET") {
           if (h.engine !== "codex") return send(res, 200, { ...context, goal: null, synced: false });
-          const result = await h.goal(consoleConvId(id), bot.defaultModel || cfg.llm.defaultModel);
+          const result = await h.goal(consoleConvId(id), app.store.getConversation(consoleConvId(id))?.model || bot.defaultModel || cfg.llm.defaultModel);
           return send(res, 200, { ...context, ...result });
         }
         if(h.engine!=="codex")throw new HttpError(409,"持续目标需要原生 Codex 执行引擎。");
@@ -1264,8 +1464,15 @@ export async function startWebServer(app: App, opts: { port?: number; host?: str
         const b = await readJson(req);
         // 只接受已知字段；未给出的沿用当前值
         const cur = app.agent.settings(id);
+        if (b.taskSlots !== undefined && (!Number.isInteger(b.taskSlots) || b.taskSlots < 1 || b.taskSlots > 8)) {
+          throw new HttpError(400, "taskSlots must be an integer from 1 to 8.");
+        }
+        if (b.backgroundRevision !== undefined && b.backgroundRevision !== app.store.getBot(id)?.updatedAt) {
+          throw new HttpError(409, "Bot settings changed. Review the current settings and retry.");
+        }
         const merged = normalizeSettings({
           ...cur,
+          ...(b.taskSlots !== undefined ? { taskSlots: b.taskSlots } : {}),
           ...(b.permission !== undefined ? { permission: b.permission } : {}),
           ...(b.utilityModel !== undefined ? { utilityModel: b.utilityModel } : {}),
           ...(b.avatar !== undefined ? { avatar: b.avatar } : {}),
@@ -1277,9 +1484,14 @@ export async function startWebServer(app: App, opts: { port?: number; host?: str
           steward: { ...cur.steward, ...(b.steward ?? {}) },
         });
         if (b.permission !== undefined) await app.workspaces.update(id,app.workspaces.active(id).id,{permission:merged.permission});
+        // Workspace updates can yield while a different client pauses the bot.
+        const latest = app.store.getBot(id)!.settings;
+        merged.paused = latest.paused;
+        if (b.taskSlots === undefined) merged.taskSlots = latest.taskSlots;
         app.store.updateBot(id, { settings: merged });
         // 暂停 / 恢复后台工作：恢复时排着的 run、主动消息要放出来，经任务服务改
         if (typeof b.paused === "boolean") app.tasks.setPaused(id, b.paused, "web");
+        if (merged.taskSlots > latest.taskSlots) app.tasks.pump();
         const next = app.store.getBot(id)!;
         return send(res, 200, { settings: next.settings, computerUse: app.agent.computerUse(id) });
       }
@@ -1331,7 +1543,9 @@ export async function startWebServer(app: App, opts: { port?: number; host?: str
         return send(res, 200, {
           conversationId: consoleConvId(id),
           model: conv?.model ?? "",
-          messages: conv ? visibleChatMessages(app.store.listMessages(conv.id, 200), turns).map(publicMessage) : [],
+          fastModels: app.store.conversationFastModels(consoleConvId(id)),
+          persistentModels: app.store.conversationPersistentModels(consoleConvId(id)),
+          messages: conv ? visibleChatMessages(app.store.listMessages(conv.id, 200), turns).map(publicConsoleMessage) : [],
           pending: app.store.listApprovals({ status: "pending", conversationId: consoleConvId(id), limit: 50 }).map((r) => publicApproval(r, app.store)),
           live: turns.map((t) => t.snapshot()),
           // 桌面版：交付的文件用系统程序打开；网页里在新标签页打开
@@ -1340,6 +1554,22 @@ export async function startWebServer(app: App, opts: { port?: number; host?: str
       }
       // 接上进行中的消息（切走再切回、刷新后）：先发 snapshot，再转发之后的事件（同 chat/stream），最后 done / error。
       // turn 不给就接正在处理的那条；已经结束了直接 done
+      if (sub === "chat/queue" && m === "GET") {
+        const rows = live.list(consoleConvId(id)).filter(turn => turn.followup?.promote && !turn.steered && !turn.stopping);
+        return send(res, 200, { rows: rows.map(turn => ({ id: turn.id, text: turn.userText || turn.userFiles[0]?.name || "附件" })) });
+      }
+      if (sub === "chat/steer" && m === "POST") {
+        const body = await readJson(req);
+        const turns = live.list(consoleConvId(id));
+        const turn = turns.find(t => t.id === body.id);
+        const parent = turns.find(t => t !== turn && !t.done && !t.steered && t.userMessageId !== undefined);
+        if (turn && parent && turn.followup?.promote) {
+          turn.steerParent = parent;
+          turn.steerPoint = { interimCount: parent.interim.length, text: parent.text, fileCount: parent.files.length, activityIds: [...parent.steps.keys()] };
+          return send(res, 200, { steered: await turn.followup.promote() });
+        }
+        return send(res, 200, { steered: false });
+      }
       if (sub === "chat/live" && m === "GET") {
         const t = live.get(consoleConvId(id), url.searchParams.get("turn"));
         const out = new SseReply(res);
@@ -1351,9 +1581,40 @@ export async function startWebServer(app: App, opts: { port?: number; host?: str
       }
       if (sub === "chat/model" && m === "PUT") {
         const b = await readJson(req);
+        const selection = (conversationId: string, model: string) => ({
+          conversationId, model, fastModels: app.store.conversationFastModels(conversationId),
+          persistentModels: app.store.conversationPersistentModels(conversationId),
+        });
+        if (b?.fast !== undefined || b?.persistent !== undefined) {
+          const { fast, persistent, expectedModel } = b;
+          if ((persistent !== undefined ? typeof persistent !== "boolean" || fast !== undefined : typeof fast !== "boolean")
+              || typeof expectedModel !== "string" || !expectedModel || expectedModel.length > 512)
+            throw new HttpError(400, "无效的模型模式。");
+          const configured = () => app.store.getConversation(consoleConvId(id))?.model || app.store.getBot(id)?.defaultModel || cfg.llm.defaultModel;
+          const before = configured();
+          const model = await app.runtime.resolveModel(before, "");
+          if (fast && model === expectedModel && !await app.fastServiceTier(model))
+            throw new HttpError(400, "当前中转模型未声明支持 Fast。");
+          if (persistent && model === expectedModel && !(await app.infoOf(model))?.codexPersistent)
+            throw new HttpError(400, "当前模型或执行引擎不支持 Persistent。");
+          if (!app.store.getBot(id) || model !== expectedModel || configured() !== before)
+            throw new HttpError(409, "会话模型已更改，请重新选择。");
+          const conv = app.store.ensureConversation(id, "web", "console", "控制台");
+          if (persistent !== undefined) app.store.setConversationPersistent(conv.id, model, persistent);
+          else app.store.setConversationFast(conv.id, model, fast);
+          return send(res, 200, selection(conv.id, conv.model));
+        }
         const conv = app.store.ensureConversation(id, "web", "console", "控制台");
         app.store.setConversationModel(conv.id, String(b.model ?? ""));
-        return send(res, 200, { conversationId: conv.id, model: String(b.model ?? "") });
+        return send(res, 200, selection(conv.id, String(b.model ?? "")));
+      }
+      if (sub === "chat/files" && m === "GET") {
+        const paths = app.store.deliveredFiles(consoleConvId(id)).reverse();
+        const cursor = url.searchParams.get("before");
+        const start = cursor ? paths.indexOf(cursor) + 1 : 0;
+        if (cursor && !start) throw new HttpError(409, "附件列表已变化，请刷新");
+        const page = paths.slice(start, start + 40);
+        return send(res, 200, { files: page.map(p => describeFile(p)), next: start + page.length < paths.length ? page.at(-1) : null });
       }
       if (sub === "chat/uploads" && m === "POST") {
         const signature = app.workspaces.signature(id);
@@ -1371,6 +1632,7 @@ export async function startWebServer(app: App, opts: { port?: number; host?: str
         if (intercepted.handled) return send(res, 200, { reply: intercepted.ack ?? "", prompts: [] });
         const out = new CollectReply();
         const lt = startLive(id, text);
+        lt.followup = { mode: prepared.delivery };
         lt.userFiles = userFiles;
         await runLive(lt, ev, { apply: async (op) => (await lt.apply(op), await out.apply(op)) });
         return send(res, 200, { reply: out.text, prompts: out.prompts, files: out.files, conversationId: consoleConvId(id) });
@@ -1394,6 +1656,7 @@ export async function startWebServer(app: App, opts: { port?: number; host?: str
           return out.end("error", { message: (e as Error).message });
         }
         const lt = startLive(id, text);
+        lt.followup = { mode: prepared.delivery };
         lt.userFiles = userFiles;
         out.send("input", { id: lt.id, files: userFiles });
         const off = lt.subscribe((e, d) => (e === "done" || e === "error" ? out.end(e, d) : out.send(e, d)));
@@ -1407,6 +1670,45 @@ export async function startWebServer(app: App, opts: { port?: number; host?: str
   }
 
   const serveFile = createStaticFileHandler();
+
+  function readHostMemoryFile(): { file: string; snapshot: HostMemorySnapshot } | null {
+    for (const file of hostMemoryFiles) {
+      try {
+        const snapshot: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
+        if (validHostMemorySnapshot(snapshot)) return { file, snapshot };
+      } catch {
+        // The file may be absent while the Mac mini is being restored.
+      }
+    }
+    return null;
+  }
+
+  function serveHostMemory(req: http.IncomingMessage, res: http.ServerResponse): void {
+    const fileSnapshot = readHostMemoryFile();
+    const now = Date.now();
+    if (fileSnapshot && fileSnapshot.snapshot.nextSampleAt > now) {
+      serveFile(req, res, fileSnapshot.file);
+      return;
+    }
+    if (process.platform === "darwin") {
+      if (!hostMemorySnapshot || hostMemorySnapshot.nextSampleAt <= now) {
+        try {
+          hostMemorySnapshot = collectHostMemorySnapshot(now);
+        } catch (error) {
+          log.warn("Mac mini resource sampling failed", { message: (error as Error).message });
+        }
+      }
+      if (hostMemorySnapshot) {
+        send(res, 200, hostMemorySnapshot);
+        return;
+      }
+    }
+    if (fileSnapshot) {
+      serveFile(req, res, fileSnapshot.file);
+      return;
+    }
+    res.writeHead(404, { "cache-control": "no-store" }).end("not found");
+  }
 
   // 界面请求带 x-amb-lang（界面当前的语言）：整个请求里的报错和状态文字都用这种语言（src/i18n）；
   // 没带的（curl、旧页面）按应用的语言偏好。连接关闭后，请求里启动的后台任务退回应用语言
@@ -1445,9 +1747,11 @@ export async function startWebServer(app: App, opts: { port?: number; host?: str
       return;
     }
     if (!authorized(req, url, res)) return;
+    const pushAsset = publicPushAsset(url.pathname);
+    if (pushAsset && (req.method === "GET" || req.method === "HEAD")) return serveFile(req, res, path.join(uiDir, pushAsset));
     if (url.pathname.startsWith("/amb/api/")) {
       api(req, res, url).catch((e) => {
-        const status = e instanceof WorkspaceError ? 409 : (e instanceof HttpError || e instanceof GroupHttpError || e instanceof CompletionHttpError) ? e.status : 500;
+        const status = e instanceof WorkspaceError ? 409 : (e instanceof HttpError || e instanceof GroupHttpError || e instanceof CompletionHttpError || e instanceof UploadError || e instanceof CollaborationError) ? e.status : 500;
         if (status === 500) log.error("api error", { path: url.pathname, message: (e as Error).message });
         if (!res.headersSent) send(res, status, { error: (e as Error).message });
       });
@@ -1455,6 +1759,7 @@ export async function startWebServer(app: App, opts: { port?: number; host?: str
     }
     if (serveBotAppStatic(req, res, url, { uiDir, vendor, catalog: app.catalog })) return;
     if (url.pathname === "/" || url.pathname === "/index.html") return serveFile(req, res, path.join(uiDir, "index.html"));
+    if (url.pathname === "/amb/static/host-memory.json" && (req.method === "GET" || req.method === "HEAD")) return serveHostMemory(req, res);
     if (url.pathname.startsWith("/amb/static/")) {
       const rel = path.normalize(url.pathname.slice("/amb/static/".length)).replace(/^(\.\.[/\\])+/, "");
       return serveFile(req, res, path.join(uiDir, rel));
@@ -1486,9 +1791,19 @@ export async function startWebServer(app: App, opts: { port?: number; host?: str
     log.warn(`端口 ${port} 被占用，改用随机端口`);
     try { await listen(0); } catch (error) { uploads.close(); serveFile.dispose(); throw error; }
   }
+  groupWeb.groups.recover();
   boundPort = (server.address() as import("node:net").AddressInfo).port;
   const shownHost = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
   const url = `http://${shownHost}:${boundPort}/`;
+  // Only start the shared read-only sampler for authenticated, opt-in deployments.
+  if (token && process.env.AMB_GPU_MONITOR === "1") {
+    gpuMonitor = new GpuMonitor({
+      dataDir: cfg.dataDir,
+      token,
+      allowedOrigin: new URL(url).origin,
+      cacheDir: process.env.AMB_GPU_CACHE_DIR,
+    });
+  }
   log.info(`UI: ${url}`);
   return {
     url,
@@ -1496,6 +1811,8 @@ export async function startWebServer(app: App, opts: { port?: number; host?: str
     token,
     close: () =>
       new Promise<void>((r) => {
+        gpuMonitor?.close();
+        groupWeb.groups.suspend();
         groupWeb.stopAll();
         uploads.close();
         serveFile.dispose();

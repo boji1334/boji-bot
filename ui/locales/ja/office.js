@@ -1,4 +1,14 @@
 export default {
+  "workFloor": "1F オフィス",
+  "restFloor": "2F 休憩室",
+  "teamPage": "メンバー一覧",
+  "owner": "自分の個室 · 1F",
+  "ownerVisit": "執務室を巡回中 · 1F",
+  "ownerBoard": "進捗ボードを確認中 · 1F",
+  "ownerUp": "エレベーターで上へ · 1F → 2F",
+  "ownerTea": "お茶の時間 · 2F",
+  "ownerDown": "エレベーターで下へ · 2F → 1F",
+  "ownerReturn": "個室へ移動中 · 1F",
   "playPool": "ビリヤード",
   "poolUnavailable": "現在ビリヤードに参加できる待機中のボットはいません。",
   "floor": "フロア",
@@ -7,7 +17,7 @@ export default {
   "title": "エージェントワークスペース",
   "eyebrow": "BOT / LIVE",
   "subtitle": "同じ空間で、それぞれの仕事を。",
-  "hint": "ドラッグで回転 · スクロールで拡大 · ダブルクリックでキャラクターに接近",
+  "hint": "ドラッグで回転 · スクロールやピンチで拡大縮小 · エレベーターで移動 · 波吉をタップして追跡",
   "keyboardHint": "矢印キーで移動、+ / − で拡大縮小、Home で全景、Esc で選択解除",
   "scene": "ロボットオフィス：キャラクター、デスク、休憩エリア",
   "members": "{count} 人のメンバー",
@@ -58,5 +68,5 @@ export default {
   "openConversation": "チャットを開く",
   "permission": "権限モード",
   "performance": "ブラウザー内で描画 · 非表示時は停止",
-  "sourceCredit": "3D space based on Grokbot Office · MIT"
+  "sourceCredit": "3D 空間の原作は Grokbot Office · MIT"
 };

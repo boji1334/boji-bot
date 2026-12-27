@@ -3,6 +3,7 @@
  * 运行时只依赖 ModelClient，可替换为任意 OpenAI 兼容端点。
  */
 import { readResponseBytes } from "../http-body.js";
+import { isGrokBuildModel } from "./grok-build.js";
 /** OpenAI 兼容的多模态内容；只有用户刚发来的图片会用到（data URL） */
 export type ChatContentPart = { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } };
 
@@ -17,6 +18,10 @@ export interface ChatMessage {
  */
 const IMAGE_INPUT_MODELS = /claude|gpt-4o|gpt-4\.1|gpt-[5-9]|gemini|grok-4|kimi-k3|muse-spark|qvq|-vl\b|-omni\b|glm-[\d.]+v\b/i;
 export function acceptsImages(model: string): boolean {
+  // agy 1.6.4's stream-json input accepts text blocks only. Antigravity
+  // still receives the workspace path in the text context, but it must not
+  // be advertised as an inline-vision route until the CLI exposes one.
+  if (/^antigravity\//i.test(model.trim()) || isGrokBuildModel(model)) return false;
   return IMAGE_INPUT_MODELS.test(model);
 }
 
@@ -26,6 +31,7 @@ export interface ChatRequest {
   signal?: AbortSignal;
   /** 推理强度；没有就不发，用模型默认 */
   reasoningEffort?: string;
+  serviceTier?: "priority";
 }
 
 export interface ModelClient {
@@ -67,7 +73,11 @@ export class OpenAICompatClient implements ModelClient {
     const res = await this.fetchImpl(`${this.endpoint().baseUrl}/chat/completions`, {
       method: "POST",
       headers: { ...this.headers(), Accept: "text/event-stream" },
-      body: JSON.stringify({ model: req.model, messages: req.messages, stream: true, ...(req.reasoningEffort ? { reasoning_effort: req.reasoningEffort } : {}) }),
+      body: JSON.stringify({
+        model: req.model, messages: req.messages, stream: true,
+        ...(req.reasoningEffort ? { reasoning_effort: req.reasoningEffort } : {}),
+        ...(req.serviceTier ? { service_tier: req.serviceTier } : {}),
+      }),
       signal: req.signal,
     });
     if (!res.ok || !res.body) {
@@ -109,7 +119,11 @@ export class OpenAICompatClient implements ModelClient {
     }));
     const res = await this.fetchImpl(`${this.endpoint().baseUrl}/responses`, {
       method: "POST", headers: { ...this.headers(), Accept: "text/event-stream" }, signal: req.signal,
-      body: JSON.stringify({ model: req.model, input, stream: true, ...(req.reasoningEffort ? { reasoning: { effort: req.reasoningEffort } } : {}) }),
+      body: JSON.stringify({
+        model: req.model, input, stream: true,
+        ...(req.reasoningEffort ? { reasoning: { effort: req.reasoningEffort } } : {}),
+        ...(req.serviceTier ? { service_tier: req.serviceTier } : {}),
+      }),
     });
     if (!res.ok || !res.body) {
       const detail = await readResponseBytes(res, 64 * 1024).then((b) => b.toString("utf8")).catch(() => "");

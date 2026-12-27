@@ -10,7 +10,7 @@ const log = logger("main");
 
 export async function runCli(): Promise<App> {
   const config = loadConfig();
-  const app = new App(config);
+  const app = new App(config, { antigravity: true, grokBuild: true });
   await app.start();
   log.info(`数据目录：${config.dataDir}`);
   if (app.web) log.info(`管理界面：${app.web.url}`);

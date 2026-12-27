@@ -5,9 +5,14 @@ export const normModel = (m) => (m && m.startsWith("modelflare/") ? m.slice("mod
 export const sameModel = (a, b) => !!a && !!b && normModel(a) === normModel(b);
 const CUSTOM_NAMES = new Map();
 export const setCustomSources = (providers = []) => { CUSTOM_NAMES.clear(); for (const p of providers) CUSTOM_NAMES.set(p.id, p.name); };
-const customSource = (m) => /^custom-[a-f0-9]{24}\//.test(m || "") ? (CUSTOM_NAMES.get(m.split("/")[0]) || m.split("/")[0]) : "";
-export const shortModel = (m) => customSource(m) ? m.slice(m.indexOf("/") + 1) + " · " + customSource(m) : (m && m.includes("/") ? m.slice(m.lastIndexOf("/") + 1) : m);
-
+export const customSource = (m) => /^custom-[a-f0-9]{24}\//.test(m || "") ? (CUSTOM_NAMES.get(m.split("/")[0]) || m.split("/")[0]) : "";
+export const antigravitySource = (m) => /^antigravity\//i.test(m || "") ? "Antigravity" : "";
+export const modelSource = (m) => customSource(m) || officialSource(m) || antigravitySource(m) || (/^grok-build\//i.test(m || "") ? "Grok Build" : "");
+export const shortModel = (m) => {
+  const source = modelSource(m);
+  if (source) return m.slice(m.indexOf('/') + 1) + ' · ' + source;
+  return m && m.includes('/') ? m.slice(m.lastIndexOf('/') + 1) : m;
+};
 /** 官方 API 的模型 id 是 official-<厂商>/<模型>（src/official-providers.ts）；这张表只管显示，test/official-providers.unit.test.ts 核对它和服务端的表一致 */
 const OFFICIAL_NAMES = {
   openai: "OpenAI",
@@ -32,16 +37,17 @@ export const officialSource = (m) => {
 };
 
 /** Compact chat label keeps the upstream model and the configured source distinct. */
-export function compactModel(id) {
+export function compactModel(id, { includeSource = true } = {}) {
   if (!id) return "";
-  const source = customSource(id) || officialSource(id);
+  const source = modelSource(id);
   const raw = source ? id.slice(id.indexOf("/") + 1) : normModel(id).split("/").at(-1);
   const name = raw.replace(/^gpt-(\d[\d.]*)(?:-(sol|terra|astra|luna))?$/i, (_, version, variant) =>
     `GPT-${version}${variant ? " " + variant[0].toUpperCase() + variant.slice(1).toLowerCase() : ""}`);
-  return source ? `${name} (${source})` : name;
+  return source && includeSource ? `${name} (${source})` : name;
 }
 
 // —— 模型族：按名字认（Modelflare 的 ID 不带厂商前缀，如 gpt-6-sol、claude-opus-5-5）。数组顺序就是显示顺序，认不出的归 OTHER_FAMILY 放最后 ——
+/** @type {Array<[string, RegExp]>} */
 const FAMILIES = [
   ["GPT", /^(gpt|chatgpt|codex|o\d)/],
   ["Claude", /^claude/],
@@ -97,7 +103,7 @@ export function groupModels(models, q = "") {
     const f = modelFamily(m);
     if (!groups.has(f)) groups.set(f, []);
     // 官方 API 的模型写明是哪一家：同一个模型可能既有 Modelflare 的也有官方的，走的是两条路、两份账单
-    const source = customSource(m) || officialSource(m);
+    const source = modelSource(m);
     const label = n.includes("/") ? n.slice(n.indexOf("/") + 1) : n;
     groups.get(f).push([m, source ? `${label} · ${source}` : label]);
   }

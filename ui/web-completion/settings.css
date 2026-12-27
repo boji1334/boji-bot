@@ -1,0 +1,43 @@
+@import url("../design/tokens/primitives.css");
+@import url("../design/tokens/workspace.css");
+:root {
+  --fs-scale: 1;
+  color-scheme: light dark;
+  font-family: -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  --bg: var(--notify-bg);
+  --card: var(--white);
+  --fg: var(--notify-fg);
+  --sub: var(--notify-sub);
+  --accent: var(--notify-accent);
+  font-size: var(--fs-reading);
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg)}
+main{max-width:32rem;margin:0 auto;padding:max(var(--space-6-5),env(safe-area-inset-top)) var(--space-5) max(var(--space-7),env(safe-area-inset-bottom))}
+.back{color:var(--sub);display:inline-block;min-height:44px;text-decoration:none;padding:var(--space-2) 0}
+header{display:flex;align-items:center;gap:var(--space-3-5);margin:var(--space-6) 0 var(--space-4)}
+img{border-radius:var(--r-xl)}
+small{letter-spacing:normal;color:var(--sub);font-size:var(--fs-2xs);font-weight:650}
+h1{font-size:var(--fs-4xl);line-height:1.25;margin:var(--space-0-5) 0}
+p,footer{line-height:1.65;color:var(--sub)}
+section{margin:var(--space-7) 0 var(--space-4);background:var(--card);border-radius:var(--r-3xl);padding:var(--space-5)}
+h2{font-size:var(--fs-md);color:var(--sub);margin:0 0 var(--space-4);font-weight:550}
+strong{font-size:var(--fs-2xl)}
+section p{margin:var(--space-2) 0}
+.actions{display:flex;gap:var(--space-2-5);flex-wrap:wrap}
+.actions:not(:empty){margin-top:var(--space-4-5)}
+button {
+  border: 0;
+  border-radius: var(--r-lg);
+  background: var(--accent);
+  color: var(--white);
+  font: inherit;
+  font-weight: 550;
+  min-height: 44px;
+  padding: var(--space-2) var(--space-4);
+  cursor: pointer;
+}
+button:disabled{opacity:.55}
+button.secondary{background:var(--bg);color:var(--fg)}
+footer{font-size:var(--fs-md)}
+button:focus-visible,a:focus-visible{outline:3px solid var(--gpu-account);outline-offset:3px}@media(prefers-color-scheme:dark){:root{--bg:var(--notify-bg-dark);--card:var(--notify-card-dark);--fg:var(--notify-fg-dark);--sub:var(--notify-sub-dark);--accent:var(--notify-accent-dark)}}

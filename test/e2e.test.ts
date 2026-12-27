@@ -293,7 +293,7 @@ describe("Web 界面 / API", () => {
     expect((await api("/settings")).json.webSearch).toEqual({ provider: "auto", keyTail: "", url: "", keyRejected: false });
     let r = await api("/settings", { method: "PUT", body: { webSearch: { provider: "tavily" } } });
     expect(r.json.webSearch).toEqual({ provider: "tavily", keyTail: "", url: "", keyRejected: false });
-    r = await api("/settings", { method: "PUT", body: { webSearch: { key: " " + ["tvly", "abcdef123456"].join("-") + " " } } });
+    r = await api("/settings", { method: "PUT", body: { webSearch: { key: " tvly-abcdef123456 " } } });
     expect(r.json.webSearch).toMatchObject({ provider: "tavily", keyTail: "3456" });
     expect(JSON.stringify(r.json)).not.toContain("tvly-abcdef");
     expect(JSON.parse(app.store.getKV("web-search")!)).toEqual({ provider: "tavily", keys: { tavily: "tvly-abcdef123456" }, url: "" });

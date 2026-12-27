@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": false,
+    "target": "ES2023",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": [],
+    "skipLibCheck": true
+  },
+  "include": ["ui/**/*.js", "ui/**/*.d.ts"],
+  "exclude": [
+    "ui/assets/**",
+    "ui/voice/v1/sherpa.js",
+    "ui/voice/v2/model/**",
+    "ui/vendor/xterm/terminal.js",
+    "ui/vendor/openmaus/mascot.js"
+  ]
+}

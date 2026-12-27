@@ -8,11 +8,13 @@ describe("chat dock layout", () => {
     let changed: () => void = () => {};
     const observe = vi.fn(), disconnect = vi.fn();
     vi.stubGlobal("ResizeObserver", class { constructor(fn: () => void) { changed = fn; } observe = observe; disconnect = disconnect; });
-    const viewport = { scrollTop: 12, scrollHeight: 600 }; let pinned = true;
+    const transcript = {};
+    const viewport = { clientHeight: 400, scrollTop: 100, scrollHeight: 500, firstElementChild: transcript }; let pinned = true;
     const stop = observeChatViewport(viewport, () => pinned);
-    expect(observe).toHaveBeenCalledWith(viewport); changed(); expect(viewport.scrollTop).toBe(600);
+    expect(observe).toHaveBeenCalledWith(viewport); expect(observe).toHaveBeenCalledWith(transcript);
+    viewport.scrollHeight = 600; changed(); expect(viewport.scrollTop).toBe(600);
     pinned = false; viewport.scrollTop = 100; viewport.scrollHeight = 700; changed(); expect(viewport.scrollTop).toBe(100);
-    pinned = true; changed(); expect(viewport.scrollTop).toBe(700);
+    pinned = true; viewport.scrollTop = 300; viewport.scrollHeight = 800; changed(); expect(viewport.scrollTop).toBe(800);
     stop(); expect(disconnect).toHaveBeenCalledTimes(1);
   });
   it("handles native scroll before resize delivery without losing a pinned reader", () => {
@@ -20,6 +22,7 @@ describe("chat dock layout", () => {
     const el = { clientHeight: 500, scrollHeight: 1000, scrollTop: 500 };
     let pinned = true; const stop = observeChatViewport(el, () => pinned);
     el.clientHeight = 350; syncChatViewport(el, () => pinned); expect(el.scrollTop).toBe(1000);
+    el.scrollTop = 120; el.scrollHeight = 900; syncChatViewport(el, () => pinned); expect(el.scrollTop).toBe(120);
     pinned = false; el.scrollTop = 120; el.clientHeight = 450; syncChatViewport(el, () => pinned); expect(el.scrollTop).toBe(120);
     stop();
   });

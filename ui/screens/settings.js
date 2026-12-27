@@ -18,11 +18,14 @@ import { prefs, setPrefs, resetAppearance, appearanceChanged, fontStack } from "
 import {armCompletionSound,playCompletionSound} from "../lib/completion-sound.js";
 import { canNotify, requestNotify } from "../lib/notify.js";
 import { TroubleshootPane } from "./troubleshoot.js";
+import { BackgroundSettings } from "../components/background-settings.js";
 import { ConnectionSheets, connectionRows, useConnections } from "./connections.js";
 import { PwshHint } from "../components/pwsh-hint.js";
 import { OfficialKeyForm, officialName } from "../components/official-keys.js";
 import { AccountLogin } from "./onboarding.js";
 import { CustomProviderForm, CustomProvidersPane } from "../components/custom-providers.js";
+import { AntigravityPane } from "../components/antigravity.js";
+import { GrokBuildPane } from "../components/grok-build.js";
 import { t, has, useLang, getLangPref, onLangChange, changeLang, LANGS, LANG_NAMES } from "../lib/i18n.js";
 import { fmtTimeOfDay } from "../lib/format.js";
 
@@ -195,14 +198,15 @@ export function SettingsSide({ tab, query, onQuery, onTab, onBack, username, acc
   </aside>`;
 }
 
-export function SettingsScreen({ onClose, tab, query: q, onQuery: setQ, onTab, focusRow, mf, onMfChanged, onSettings, models, modelsError, reloadModels, status, update, bots, onOpenBotSettings, account: acct, onAccount }) {
-  const [s, setS] = useState(null);
+export function SettingsScreen({ onClose, tab, query: q, onQuery: setQ, onTab, focusRow, mf, onMfChanged, settings, onSettings, models, modelsError, reloadModels, status, update, bots, onOpenBotSettings, account: acct, onAccount, backgroundStats, onBotUpdated }) {
+  const [s, setS] = useState(settings);
   const g = useStore(guide);
   const effort = useEffort();
   const [notices, setNotices] = useState(false);
   const [sheet, setSheet] = useState(""); // usage | notifications | login | custom
   // 官方 API：各家的连接状态；keySheet 是正在填 Key 的那一家
   const [official, setOfficial] = useState(null);
+  const [engines, setEngines] = useState([]);
   const [keySheet, setKeySheet] = useState(null);
   const [invite, setInvite] = useState(null);
   const [unread, setUnread] = useState(null);
@@ -222,14 +226,19 @@ export function SettingsScreen({ onClose, tab, query: q, onQuery: setQ, onTab, f
       .then(setMedia)
       .catch((e) => setMedia({ image: [], video: [], recommended: {}, error: e.message }));
   useEffect(() => {
-    api("/settings").then(setS).catch(failed);
-  }, []);
+    if (settings) setS(settings);
+    else {
+      let active = true;
+      api("/settings").then(next => { if (active) setS(next); }).catch(failed);
+      return () => { active = false; };
+    }
+  }, [settings]);
   useEffect(() => {
     if (mf && (mf.connected || mf.custom)) loadMedia();
-  }, [mf && mf.connected, mf && mf.custom]);
+  }, [mf && mf.connected, mf && mf.custom, models]);
   useEffect(() => {
     if (bots && bots[0]) api(`/bots/${encodeURIComponent(bots[0].id)}/settings`).then((d) => setCu(d.computerUse)).catch(() => {});
-  }, [bots && bots[0] && bots[0].id]);
+  }, [bots?.[0]?.id, bots?.[0]?.updatedAt]);
   useEffect(() => {
     if (!focusRow) return;
     setQ("");
@@ -300,7 +309,10 @@ export function SettingsScreen({ onClose, tab, query: q, onQuery: setQ, onTab, f
   const desktop = !!(s && s.desktop);
   const pickFont = (v) => {
     setPrefs({ font: v });
-    if (v === "custom") requestAnimationFrame(() => document.querySelector("#set-font-name input")?.focus());
+    if (v === "custom") requestAnimationFrame(() => {
+      const field = document.querySelector("#set-font-name input");
+      if (field instanceof HTMLInputElement) field.focus();
+    });
     else saved();
   };
   const toggleNotify = async (v) => {
@@ -318,8 +330,20 @@ export function SettingsScreen({ onClose, tab, query: q, onQuery: setQ, onTab, f
   const managed = mf && mf.mode === "managed";
   const signedIn = !!(acct && acct.state === "signed_in");
   useEffect(() => {
-    if (managed && tab === "modelflare") api("/official").then((r) => setOfficial(r.providers)).catch(failed);
-  }, [managed, tab]);
+    if (!managed || !["providers", "modelflare"].includes(tab)) return;
+    let current = true;
+    api("/official").then((r) => { if (current) setOfficial(r.providers); }).catch(e => { if (current) failed(e); });
+    return () => { current = false; };
+  }, [managed, tab, models]);
+  useEffect(() => {
+    if (tab !== "providers") return;
+    let current = true;
+    setEngines([]);
+    api("/agent").then(({ hosts }) => {
+      if (current) setEngines([...new Set(Object.values(hosts || {}).map(h => h.engine).filter(Boolean))].sort());
+    }).catch(e => { if (current) failed(e); });
+    return () => { current = false; };
+  }, [tab]);
   const officialChanged = async (r) => {
     setOfficial(r.providers);
     setKeySheet(null);
@@ -368,6 +392,15 @@ export function SettingsScreen({ onClose, tab, query: q, onQuery: setQ, onTab, f
         ctl: html`<${Switch} label=${t("settings.rows.autostart.name")} value=${s.autostart.on} onChange=${(v) => put({ autostart: v }, { autostart: { ...s.autostart, on: v } })} />` },
       desktop && { tab: "general", group: "desktop", id: "browser", name: t("settings.rows.browser.name"), sub: t("settings.rows.browser.sub"), keys: t("settings.rows.browser.keys"),
         ctl: html`<button type="button" class="text" onClick=${() => api("/desktop/open-in-browser", { method: "POST", body: {} }).catch(failed)}>${t("common.open")}</button>` },
+
+      { tab: "background", id: "panel-tab", name: t("group.monitor.defaultTab"), sub: t("group.monitor.tabHint"),
+        ctl: html`<${MenuButton} label=${t("group.monitor.defaultTab")} value=${p.groupPanelTab}
+          onChange=${value => { setPrefs({ groupPanelTab: value }); saved(); }}
+          options=${[["activity", t("group.collaboration.timeline")], ["background", t("group.monitor.tab")],
+            ["members", t("custom.desk.members")], ["files", t("custom.desk.files")]]} />` },
+      { tab: "background", searchOnly: true, id: "task-slots", name: t("group.monitor.settings"),
+        sub: t("group.monitor.hint"), keys: t("group.monitor.slots") + " " + t("tasks.resume"),
+        ctl: html`<button type="button" class="text" onClick=${() => { setQ(""); onTab("background"); }}>${t("common.open")}</button>` },
 
       { tab: "appearance", searchOnly: true, id: "theme", name: t("settings.rows.theme.name"), sub: t("settings.rows.theme.sub"), keys: t("settings.rows.theme.keys"),
         ctl: html`<${Seg} label=${t("settings.rows.theme.name")} value=${mode} onChange=${(m) => { setThemeMode(m); saved(); }} options=${THEMES()} />` },
@@ -511,7 +544,8 @@ export function SettingsScreen({ onClose, tab, query: q, onQuery: setQ, onTab, f
   }, [s, mf, mode, p, models, modelsError, cu, status, update, bots, acct, invite, unread, g, media, lang, langPref, conn.accounts, conn.channelAccounts, effort, official]);
 
   const needle = q.trim().toLowerCase();
-  const shown = needle ? rows.filter((r) => !r.custom && `${r.name} ${r.sub || ""} ${r.keys || ""}`.toLowerCase().includes(needle)) : rows.filter((r) => r.tab === tab && !r.searchOnly);
+  const showGrokBuild = needle ? "grok build xai".includes(needle) || t("settings.grokBuild.title").toLowerCase().includes(needle) : tab === "providers";
+  const shown = needle ? rows.filter((r) => !r.custom && `${r.name} ${r.sub || ""} ${r.keys || ""}`.toLowerCase().includes(needle)) : rows.filter((r) => (r.tab === tab || (tab === "providers" && r.tab === "modelflare" && r.group === "official")) && !r.searchOnly);
   // 搜索时按分页分段，平时按 group 分段
   const parts = needle ? TABS.map(([id, label]) => ({ label: tabLabel(label), rows: shown.filter((r) => r.tab === id) })).filter((x) => x.rows.length) : groupRows(shown);
   const acctRow = rows.find((r) => r.id === "account");
@@ -522,8 +556,11 @@ export function SettingsScreen({ onClose, tab, query: q, onQuery: setQ, onTab, f
     <div class="set-head"><h1 class="set-title">${title}</h1><span class="grow"></span>${onClose && html`<${IconButton} icon="close" label=${t("common.close")} onClick=${onClose} />`}</div>
     <div class="set-body">
       ${!s && html`<div class="list"><div class="row"><${Skeleton} w="40%" /></div><div class="row"><${Skeleton} w="55%" /></div></div>`}
-      ${s && !shown.length && tab !== "providers" && html`<p class="set-none">${t("settings.noMatch")}</p>`}
-      ${s && !needle && tab === "providers" && html`<${CustomProvidersPane} managed=${managed} onChanged=${() => { onMfChanged(); reloadModels?.(); loadMedia(); }} />`}
+      ${s && !shown.length && tab !== "providers" && !showGrokBuild && html`<p class="set-none">${t("settings.noMatch")}</p>`}
+      ${s && !needle && tab === "providers" && engines.length > 0 && html`<div class="list"><${Row} id="provider-engine" name=${t("custom.native.engine")}><span class="val">${engines.map(e => e === "codex" ? "Codex" : e.toUpperCase()).join(" · ")}</span><//></div>`}
+      ${s && !needle && tab === "providers" && html`<${CustomProvidersPane} models=${models} managed=${managed} onChanged=${() => { onMfChanged(); reloadModels?.(); loadMedia(); }} />`}
+      ${s && !needle && tab === "providers" && html`<${AntigravityPane} onChanged=${() => reloadModels?.()} />`}
+      ${s && showGrokBuild && html`<${GrokBuildPane} onChanged=${reloadModels} />`}
       ${s && !needle && tab === "general" && html`<${PwshHint} />`}
       ${s && !needle && tab === "appearance" && html`<div class="set-part">${t("settings.groups.theme")}</div>
         <${ThemeCards} value=${mode} flash=${flash === "theme"} onChange=${(m) => { setThemeMode(m); saved(); }} />`}
@@ -536,6 +573,8 @@ export function SettingsScreen({ onClose, tab, query: q, onQuery: setQ, onTab, f
       </div>`}
       ${s && !needle && tab === "troubleshoot" ? html`<${TroubleshootPane} bots=${bots} desktop=${desktop} />` : parts.map(({ label, note, rows: list }) => html`${label && html`<div class="set-part">${label}</div>`}${note && html`<p class="set-note">${note}</p>`}
         <div class="list">${list.map((r) => r.custom || html`<${Row} key=${r.id} id=${r.id} name=${r.name} sub=${r.sub} title=${r.title || r.sub} flash=${flash === r.id || conn.fresh === r.id}>${r.ctl}<//>`)}</div>`)}
+      ${s && !needle && tab === "background" && html`<${BackgroundSettings} bots=${bots} stats=${backgroundStats}
+        onChanged=${onBotUpdated} onOpenBotSettings=${onOpenBotSettings}/>`}
     </div>
     ${notices && html`<${NoticesSheet} onClose=${() => setNotices(false)} />`}
     <${ConnectionSheets} conn=${conn} bots=${bots} />

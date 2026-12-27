@@ -8,7 +8,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TaskService, type TaskHost } from "../src/tasks/service.js";
 import { DAY_MS, KEEP_MS, WARN_MS, dirBytes, taskSessionDirs } from "../src/tasks/retention.js";
 import { exportFileName, ruleMarkdown, stampOf } from "../src/tasks/export.js";
@@ -55,8 +55,9 @@ class FakeHost implements TaskHost {
   async quiet() {
     return { quiet: true };
   }
-  sessionBytes(_botId: string, taskId: string) {
-    return taskSessionDirs(this.home, taskId).reduce((n, d) => n + dirBytes(d), 0);
+  async sessionBytes(_botId: string, taskId: string) {
+    const sizes = await Promise.all(taskSessionDirs(this.home, taskId).map(dir => dirBytes(dir)));
+    return sizes.reduce((sum, bytes) => sum + bytes, 0);
   }
   removeSessions(_botId: string, taskId: string) {
     if ([...this.open].some((s) => s.startsWith(`task-${taskId}`))) return false;
@@ -263,6 +264,22 @@ describe("保留与清理（假宿主、假时钟）", () => {
     expect(store.ruleRuns(r.id, { limit: 10 })).toEqual([]);
   });
 
+  it("并发请求共用目录扫描，半分钟后重新统计，跳过目录链接", async () => {
+    const id = ended("历史统计", now, { files: 64 });
+    const dir = svc.folderPath(id)!;
+    fs.symlinkSync(host.home, path.join(dir, "link"), "junction");
+    const scan = vi.spyOn(host, "sessionBytes");
+    const first = { folder: 64_000, sessions: 300 };
+    expect(await Promise.all([svc.sizes(id), svc.sizes(id)])).toEqual([first, first]);
+    fs.writeFileSync(path.join(dir, "extra"), "123");
+    expect(await svc.sizes(id)).toEqual(first);
+    expect(scan).toHaveBeenCalledTimes(1);
+    now += 30_000;
+    expect(await svc.sizes(id)).toEqual({ folder: 64_003, sessions: 300 });
+    expect(scan).toHaveBeenCalledTimes(2);
+    expect(await dirBytes(path.join(dir, "link"))).toBe(0);
+  });
+
   it("删任务：在跑的先停下，文件夹、会话记录、运行记录一起删", async () => {
     const r = svc.create({ botId: "b", conversationId: CONV, title: "季度报告", brief: "做个季度报告" });
     const t = r.task!;
@@ -270,7 +287,7 @@ describe("保留与清理（假宿主、假时钟）", () => {
     fs.writeFileSync(path.join(host.ws, t.folder, "deck.pptx"), "x".repeat(2048));
     fs.mkdirSync(path.join(host.home, "sessions", "--p--", t.sessionId), { recursive: true });
     fs.writeFileSync(path.join(host.home, "sessions", "--p--", t.sessionId, "v4.jsonl"), "x".repeat(512));
-    expect(svc.sizes(t.id)).toEqual({ folder: 2048, sessions: 512 });
+    expect(await svc.sizes(t.id)).toEqual({ folder: 2048, sessions: 512 });
     expect(svc.get(t.id)!.stage.group).toBe("working");
     expect(await svc.deleteTask(t.id, "web")).toBe(true);
     expect(host.stops).toEqual([t.sessionId]);

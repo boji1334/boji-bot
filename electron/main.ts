@@ -221,7 +221,7 @@ async function boot(): Promise<void> {
   config.ui.host = "127.0.0.1";
   if (!config.ui.token) config.ui.token = crypto.randomBytes(24).toString("base64url");
   registerSecret(config.ui.token);
-  core = new App(config);
+  core = new App(config, { antigravity: true, grokBuild: true });
   core.desktop = {
     autostart: () => ({ supported: canAutostart, on: canAutostart && app.getLoginItemSettings().openAtLogin }),
     setAutostart,

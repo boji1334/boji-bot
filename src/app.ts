@@ -1,13 +1,16 @@
 import { appleProvider } from "./mobile/apns.js";
 import { CompletionAlerts } from "./mobile/completion.js";
+import { WebCompletion, type SavedCompletion } from "./notifications/web-completion.js";
 import { WorkspaceService } from './workspaces/service.js';
-import { wireReasoningEffort } from "./llm/effort.js";
+import { UnsupportedReasoningEffort, wireReasoningEffort } from "./llm/effort.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { saveConfigFile, type AppConfig, type ReasoningEffort } from "./config.js";
 import { Store, type Bot, type ChannelAccount } from "./store/db.js";
 import { OpenAICompatClient, type ModelClient } from "./llm/client.js";
+import { AntigravityCliClient, isAccountCliModel, UnifiedModelClient } from "./llm/antigravity.js";
+import { GrokBuildClient, isGrokBuildModel } from "./llm/grok-build.js";
 import { BotRuntime } from "./core/runtime.js";
 import { KeyedQueue } from "./core/queue.js";
 import { deferNotice, interruptedText, takeInterrupted, type Interrupted } from "./core/recovery.js";
@@ -59,7 +62,10 @@ import { ConnectionService } from "./agent/connections.js";
 import { UpdateChecker } from "./update-check.js";
 import { COMPACT_ENDPOINT, serverCompactionEnabled, type CompactEndpoint } from "./agent/server-compaction.js";
 import type { BotSettings } from "./agent/settings.js";
+import { planningSnapshot } from "./web/gpu-monitor.js";
 import { TaskService } from "./tasks/service.js";
+import { GroupCollaboration } from "./core/group-collaboration.js";
+import { collaborationArtifacts } from "./web/group-artifacts.js";
 import { RuleEvents } from "./tasks/rule-events.js";
 import { lockDataDir, type DataDirLock } from "./store/lock.js";
 import { detached, setLangPref, t, t as tr } from "./i18n/index.js";
@@ -140,6 +146,9 @@ export interface AppOptions {
   weixinPollTimeoutMs?: number;
   /** 测试注入：替换模型客户端 */
   models?: ModelClient;
+  /** 正式入口是否把本机 Antigravity CLI 模型合并到全局模型目录 */
+  antigravity?: boolean;
+  grokBuild?: boolean;
   /** 不启动 web 服务（CLI 子命令用） */
   noWeb?: boolean;
   /** 登录二维码是否打印到终端 */
@@ -168,6 +177,9 @@ export class App {
   readonly workspaces: WorkspaceService;
   readonly magpie: MagpieSupervisor | undefined;
   readonly models: ModelClient;
+  /** 本机 Antigravity CLI。登录状态和模型目录由 agy 自己管理。 */
+  readonly antigravity: AntigravityCliClient;
+  readonly grokBuild?: GrokBuildClient;
   readonly runtime: BotRuntime;
   readonly agent: AgentManager;
   readonly queue = new KeyedQueue();
@@ -184,6 +196,8 @@ export class App {
   /** 后台任务：自己的会话和文件夹，结果经出站队列回到请求它的会话；规则（3d）也由它跑（定时器是 tasks.scheduler） */
   readonly tasks: TaskService;
   readonly mobileCompletion: CompletionAlerts;
+  readonly webCompletion: WebCompletion;
+  readonly collaboration: GroupCollaboration;
   /** 事件触发的规则的入口：以后用户配置的 workload（事件源）在这里把事件交进来（见 tasks/rule-events.ts） */
   readonly ruleEvents: RuleEvents;
   /** "需要你"：所有机器人里在等人的事（侧栏、托盘角标、系统通知） */
@@ -239,6 +253,11 @@ export class App {
     this.store = new Store(path.join(config.dataDir, "anymodel.db"));
     const pushWarn = (message: string) => log.warn(message);
     this.mobileCompletion = new CompletionAlerts(this.store, appleProvider(process.env, pushWarn), pushWarn);
+    this.webCompletion = new WebCompletion(this.store, config.dataDir, pushWarn);
+    const onSavedCompletion = (event: SavedCompletion) => {
+      this.webCompletion.saved(event);
+      if (event.kind !== "reply") this.mobileCompletion.saved(event);
+    };
     this.workspaces = new WorkspaceService(this.store, config.dataDir, findAppRoot());
     this.workspaces.busy = id => this.runtime?.busyBots().includes(id) || this.tasks?.busy(id) || this.agent?.approvals.pendingAll().some(a => a.botId === id) || this.store.listTasks({ botId:id,open:true,limit:1 }).length > 0 || this.store.listRules({botId:id}).some(r => r.mode !== "off");
     this.workspaces.quiesce = (id,reason) => this.quiesceWorkspace(id,reason);
@@ -250,7 +269,9 @@ export class App {
       this.magpie = new MagpieSupervisor({ dataDir: config.dataDir, binPath: config.magpie.binPath || undefined });
     }
     this.customProviders = new CustomProviders(this.store, this.magpie);
-    this.models =
+    this.antigravity = new AntigravityCliClient();
+    this.grokBuild = opts.grokBuild ? new GrokBuildClient(config.dataDir) : undefined;
+    const primaryModels =
       opts.models ??
       new OpenAICompatClient(() =>
         this.magpie
@@ -258,6 +279,8 @@ export class App {
           : { baseUrl: config.magpie.externalBaseUrl.replace(/\/+$/, ""), apiKey: config.magpie.externalApiKey },
         fetch, (id) => !this.customProviders.isImage(id), (id) => this.customProviders.apiFor(id),
       );
+    this.models = opts.models || (!opts.antigravity && !this.grokBuild) ? primaryModels
+      : new UnifiedModelClient(primaryModels, opts.antigravity ? this.antigravity : undefined, this.grokBuild);
     const upstream = () =>
       this.magpie
         ? { baseUrl: this.magpie.baseUrl, apiKey: this.magpie.gatewayKey }
@@ -297,6 +320,7 @@ export class App {
         return info && { endpoints: info.endpoints, reasoning: info.reasoning, effortLevels: info.effortLevels };
       },
       effort: () => this.config.llm.reasoningEffort,
+      serviceTier: (model, conversationId) => this.fastServiceTier(model, conversationId),
       // 服务端压缩：价格目录列出压缩端点只是提示，bridge 用之前会探测
       serverCompaction: {
         listed: async (model) => {
@@ -330,12 +354,14 @@ export class App {
     });
     this.attention = new Attention({ store: this.store });
     this.tasks = new TaskService({
+      gpuSnapshot: now => planningSnapshot(config.dataDir, now),
       store: this.store,
       host: this.agent.taskHost(),
       delivery: this.delivery,
       approvals: this.agent.approvals,
-      onSavedCompletion: event => this.mobileCompletion.saved(event),
-      onChange: () => this.attention.kick(),
+      onSavedCompletion,
+      onChange: (id) => { this.attention.kick(); this.collaboration?.taskChanged(id); },
+      allowCollaborationStart: (task) => this.collaboration.allowStart(task),
       defaultModel: () => this.config.llm.defaultModel,
       route: (botId, model) => this.routeModel(botId, model),
       maxBackground: config.agent.maxBackground,
@@ -355,6 +381,15 @@ export class App {
         return c && b && this.store.getBot(botId)?.settings.budget.enabled ? { ...b, at: c.at } : undefined;
       },
     });
+    this.collaboration = new GroupCollaboration({
+      store: this.store, tasks: this.tasks, available: () => this.agent.available,
+      binding: (id) => {
+        const w = this.workspaces.preflight(id), settings = this.store.getBot(id)!.settings;
+        return `${w.id}:${w.revision}:${JSON.stringify([w.deviceId, w.permission, settings.permission, settings.computerUse, settings.budget])}`;
+      },
+      ...collaborationArtifacts(this.workspaces, config.dataDir),
+      onSavedCompletion,
+    });
     this.agent.tasks = this.tasks;
     this.ruleEvents = new RuleEvents(this.tasks);
     // "需要你"的五份：在等的提问和审批、任务（失败、预算）、规则（连续失败、暂停了）、没送到的结果（出站队列）、渠道（微信登录过期）
@@ -367,7 +402,7 @@ export class App {
     // 出站队列的变化（结果留着等微信、发出去了、放弃了）：任务的"未送达"随之出现、消失
     this.delivery.onChange(() => this.attention.kick());
     this.runtime = new BotRuntime({
-      onSavedCompletion: event => this.mobileCompletion.saved(event),
+      onSavedCompletion,
       agent: this.agent,
       store: this.store,
       models: this.models,
@@ -387,11 +422,18 @@ export class App {
       defaultModel: () => this.config.llm.defaultModel,
       contextMessages: config.llm.contextMessages,
       contextChars: config.llm.contextChars,
+      serviceTier: (model, conversationId) => this.fastServiceTier(model, conversationId),
       // 纯对话路径的推理强度：用户选了、模型资料也标了推理才带（外部端点没有模型资料，不带）
-      reasoningEffort: async (model) => {
-        const effort = this.config.llm.reasoningEffort;
+      reasoningEffort: async (model, conversationId) => {
+        if (isGrokBuildModel(model)) return undefined;
+        if (!isAccountCliModel(model) && this.store.conversationPersistent(conversationId, model))
+          throw new UnsupportedReasoningEffort("Persistent 需要 Codex 执行引擎就绪，请重试或关闭 Persistent。");
+        const scoped = this.store.conversationEffort(conversationId, model);
+        const effort = scoped ?? this.config.llm.reasoningEffort;
         if (effort === "auto") return undefined;
         const info = await this.infoOf(model);
+        if (scoped && (!info?.reasoning || !info.effortLevels?.includes(scoped)))
+          throw new UnsupportedReasoningEffort(`Model "${model}" cannot confirm requested reasoning effort "${scoped}".`);
         return info?.reasoning === true ? wireReasoningEffort(effort, { model, levels: info.effortLevels }) : undefined;
       },
       route: (botId, model) => this.routeModel(botId, model),
@@ -438,7 +480,7 @@ export class App {
         const recover=this.agent.host(bot.id).goalNeedsRecovery(`${bot.id}:web:console`);
         if(!recover&&(i!==0||process.env.AMB_AGENT_PREWARM==="0"))continue;
         const model = bot.defaultModel || this.config.llm.defaultModel || (await this.runtime.listModels(true).catch(() => [] as string[]))[0] || "";
-        if (model && this.customProviders.modelKind(model) !== "image" && this.customProviders.modelKind(model) !== "unavailable") this.agent.prewarm(bot.id, this.routeModel(bot.id, model));
+        if (model && !isAccountCliModel(model) && this.customProviders.modelKind(model) !== "image" && this.customProviders.modelKind(model) !== "unavailable") this.agent.prewarm(bot.id, this.routeModel(bot.id, model));
       } catch (e) {
         log.warn("agent prewarm skipped", { message: (e as Error).message });
       }
@@ -457,7 +499,7 @@ export class App {
     const h=this.agent.host(id);
     if(h.goalNeedsRecovery(`${id}:web:console`)){
       const model=this.store.getConversation(`${id}:web:console`)?.model||bot.defaultModel||this.config.llm.defaultModel;
-      if(model)this.agent.prewarm(id,this.routeModel(id,model));
+      if(model && !isAccountCliModel(model))this.agent.prewarm(id,this.routeModel(id,model));
     }
     this.tasks?.onDeviceOnline();
   }
@@ -494,6 +536,7 @@ export class App {
    * 反过来，不带来源的模型名在没有 Modelflare 时可以找填了 Key 的厂商：那是直连，用的是用户自己给的 Key。
    */
   routeModel(botId: string, model: string): string {
+    if (isAccountCliModel(model)) return model.trim();
     if (!this.magpie) return model;
     if (officialOf(model) || customModel(model.trim())) return model.trim();
     const name = bareModel(model.trim());
@@ -645,6 +688,7 @@ export class App {
 
   /** 估算花费用的单价：缓存的 Modelflare 目录里这个模型的（去掉内置网关的 provider 前缀，再试最后一段）；没读过就去读，这次先没有 */
   private ratesOf(model: string): Rates | undefined {
+    if (isGrokBuildModel(model)) return undefined;
     const c = this.modelInfoCache;
     if (!c || Date.now() - c.at > 3600_000) void this.modelInfo().catch(() => undefined);
     if (!c) return undefined;
@@ -656,13 +700,17 @@ export class App {
   /** 删除机器人时一并删掉它的预算 Key */
   async deleteBot(botId: string, opts: { keepData?: boolean } = {}): Promise<void> {
     const bot = this.store.getBot(botId);
+    this.collaboration.botRemoving(botId);
     this.tasks.dropBot(botId);
     // 渠道账号是全局的，不跟着机器人停：之后它们的消息交给别的机器人（core/routes.ts）
     await this.agent.stopBot(botId);
     if (bot?.settings.budget.enabled && this.account.signedIn) {
       await this.account.setBotBudget(botId, bot.name, { ...bot.settings.budget, enabled: false }).catch((e) => log.warn("remove bot key failed", { message: (e as Error).message }));
     }
+    const affected = this.store.listGroups().filter(g => g.members.includes(botId));
     this.store.deleteBot(botId);
+    this.collaboration.botRemoved(botId);
+    for (const g of affected) this.collaboration.groupChanged(g.id);
     // 目录 Bot 移除时不留目录，用户选了保留数据时只留工作区。用户自建的机器人行为不变
     if (bot?.origin === "catalog") this.botInstaller.cleanup(botId, !!opts.keepData);
   }
@@ -675,22 +723,48 @@ export class App {
       const key = this.magpie?.providerKey(this.magpie.modelflareProviderId ?? MODELFLARE_PROVIDER) ?? "";
       // 只填了官方 Key 的用户和 Modelflare 没有关系：连公开价格目录也不去读（docs/privacy.md）
       const official = (this.magpie?.officialProviderIds().length ?? 0) + this.customProviders.list().filter((p) => p.connected).length;
-      const data: Record<string, ModelInfo> = {
-        ...(key || !official
-          ? await loadModelInfo({
+      const [shared, connected, fast, antigravityModels, grokModels] = await Promise.all([
+        key || !official
+          ? loadModelInfo({
               baseUrl: modelflareBaseUrl(this.config.modelflare.line),
               apiKey: key,
               headers: this.requestHeaders(),
               pricingUrl: `${modelflareIssuer()}/api/pricing`,
               quality: loadQualitySnapshot(),
             })
-          : {}),
-        ...(official ? await this.officialModelInfo() : {}),
+          : {},
+        official ? this.officialModelInfo() : {},
+        !this.agent.available || process.env.AMB_AGENT_ENGINE === "codex"
+          ? this.customProviders.fastModels() : { models: [], incomplete: false },
+        this.opts.antigravity ? this.antigravity.listModels().catch(() => []) : Promise.resolve([] as string[]),
+        this.grokBuild?.listModels().catch(() => []) ?? [],
+      ]);
+      const data: Record<string, ModelInfo> = {
+        ...shared,
+        ...connected,
         ...Object.fromEntries(this.customProviders.list().filter((p) => p.connected).flatMap((p) => p.imageModels.map((id) => [p.id + "/" + id, { endpoints: ["images"], reasoning: false, effort: false, tools: false } satisfies ModelInfo]))),
+        ...Object.fromEntries(antigravityModels.map((id) => [id, {
+          endpoints: ["antigravity"],
+          reasoning: false,
+          effort: false,
+          tools: false,
+        } satisfies ModelInfo])),
+        ...Object.fromEntries(grokModels.map((id) => [id, {
+          endpoints: ["grok-build"], reasoning: false, effort: false, tools: false,
+        } satisfies ModelInfo])),
       };
+      for (const id of fast.models) {
+        if (this.customProviders.modelKind(id) === "chat") data[id] = { ...data[id], fastServiceTier: "priority" };
+      }
+      if (this.agent.available && process.env.AMB_AGENT_ENGINE === "codex") {
+        for (const [id, info] of Object.entries(data)) {
+          if (id.split("/").at(-1) === "gpt-6.3-astra" && !info.endpoints?.includes("images") && info.reasoning !== false)
+            info.codexPersistent = true;
+        }
+      }
       // 网关的模型目录是启动后才同步好的：刚启动时官方 API 的模型可能还没有上下文长度，这种结果一分钟后就重读，不留一小时
       const thin = Object.entries(data).some(([id, m]) => officialOf(id) && !m.context);
-      this.modelInfoCache = { at: thin ? Date.now() - 3600_000 + 60_000 : Date.now(), data };
+      this.modelInfoCache = { at: thin || fast.incomplete ? Date.now() - 3600_000 + 60_000 : Date.now(), data };
       return data;
     })().finally(() => (this.modelInfoLoading = undefined));
     return this.modelInfoLoading;
@@ -709,11 +783,19 @@ export class App {
   }
 
   /** 某个模型的资料：官方 API 的按完整 id；其余去掉内置网关的 provider 前缀，再试最后一段（openai/x → x） */
-  private async infoOf(model: string): Promise<ModelInfo | undefined> {
+  async infoOf(model: string): Promise<ModelInfo | undefined> {
     const info = await this.modelInfo();
+    if (isAccountCliModel(model)) return info[model.trim()];
     if (officialOf(model) || customModel(model)) return info[model.trim()];
     const bare = bareModel(model);
     return info[bare] ?? info[bare.split("/").pop() ?? bare];
+  }
+
+  async fastServiceTier(model: string, conversationId?: string): Promise<"priority" | undefined> {
+    if (isAccountCliModel(model)) return undefined;
+    if (this.customProviders.modelKind(model) !== "chat") return undefined;
+    if (conversationId && !this.store.conversationFastModels(conversationId).includes(model)) return undefined;
+    return (await this.infoOf(model))?.fastServiceTier;
   }
 
   notice(level: "info" | "warn", text: string): void {
@@ -748,12 +830,14 @@ export class App {
     for (const bot of this.store.listBots()) this.adoptBotChannels(bot.id);
     for (const key of new Set(this.store.listChannelAccounts().map((a) => a.key))) await this.startBot(key);
     if (interrupted.length) void this.tellInterrupted(interrupted);
+    // Register group mail before a recovered task receives its first prompt.
+    if (!this.opts.noWeb) this.web = await startWebServer(this);
     // 后台任务：上次没跑完的记为中断、带着恢复说明接着做（渠道已经上线，结果能发出去）；估算花费用的价格目录先读起来
     if (this.agent.available) {
+      this.collaboration.start();
       this.tasks.start();
       void this.modelInfo().catch(() => undefined);
     }
-    if (!this.opts.noWeb) this.web = await startWebServer(this);
     if (this.magpie) {
       // 启动时和之后每小时核对一次启用的模型（新上架的加入，下架的移出）
       void this.syncModelPicks();
@@ -821,6 +905,7 @@ export class App {
     // 先告诉运行时：之后因为退出而失败的回合不回复、不改用纯对话，留给下次启动提醒
     this.runtime.shutdown();
     // 后台任务不再开始新的 run；跑着的留在库里，下次启动时恢复
+    this.collaboration.close();
     this.tasks.stop();
     this.attention.stop();
     this.offPwsh?.();
@@ -828,6 +913,7 @@ export class App {
     if (this.accountTimer) clearInterval(this.accountTimer);
     if (this.picksTimer) clearInterval(this.picksTimer);
     this.account?.cancelLogin();
+    this.grokBuild?.cancelLogin();
     await this.workspaces.close();
     await this.web?.close();
     // 不再开始新的发送，等正在发的结束；没发完的留在库里，下次启动接着发
@@ -836,7 +922,7 @@ export class App {
     for (const id of [...this.channels.keys()]) await this.stopBot(id);
     await this.agent.stop();
     await this.magpie?.stop();
-    await this.mobileCompletion.close();
+    await Promise.all([this.mobileCompletion.close(), this.webCompletion.close()]);
     this.store.close();
     this.lock?.release();
     this.lock = undefined;
@@ -990,6 +1076,10 @@ export class App {
     await this.customProviders.remove(id);
     this.modelInfoCache = undefined;
     await this.runtime.listModels(true).catch(() => []);
+  }
+
+  invalidateModelInfo(): void {
+    this.modelInfoCache = undefined;
   }
 
   /** 默认的图片 / 视频模型；空字符串 = 自动（推荐顺序的第一个） */

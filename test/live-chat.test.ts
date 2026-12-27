@@ -119,8 +119,10 @@ describe("网页对话：进行中的消息（纯对话）", () => {
     expect(t).toMatchObject({ userText: "HOLD 第一条", stopping: false, steps: [], prompts: [], files: [] });
     expect(t.text).toMatch(/^第1段。/);
     expect(Date.now() - t.startedAt).toBeLessThan(10_000);
-    // 纯对话路径先存了用户消息：进行中时由 live 显示，历史里不重复
-    expect(d.messages.map((m: any) => m.content)).not.toContain("HOLD 第一条");
+    // The persisted row anchors edits and ordering. The UI merges the live echo by ID.
+    expect(d.messages.filter((m: any) => m.content === "HOLD 第一条"))
+      .toMatchObject([{ role: "user", id: t.userMessageId }]);
+    expect(t.userMessageId).toBeGreaterThan(0);
     // 侧栏"正在工作"
     expect((await api("/agent")).json.busy).toEqual(["default"]);
 

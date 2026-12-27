@@ -11,13 +11,16 @@ describe("bounded UI JSON reads", () => {
     expect(r.response.status).toBe(401); expect(r.data).toEqual({ error: "sign in" }); expect(fetcher).toHaveBeenCalledTimes(1);
     expect(fetcher.mock.calls[0][1].headers).toEqual({ "x-amb-lang": "zh-CN" });
   });
-  it.each([502, 503, 504])("retries a transient %s read just once", async status => {
+  it.each([408, 502, 503, 504])("recovers from a transient %s read", async status => {
     const fetcher = vi.fn().mockResolvedValueOnce(json(status)).mockResolvedValueOnce(json()); vi.stubGlobal("fetch", fetcher);
-    expect((await requestJson("/fixture", {}, { retryDelayMs: 1 })).response.status).toBe(200); expect(fetcher).toHaveBeenCalledTimes(2);
+    expect((await requestJson("/fixture", {}, { retryDelays: [1] })).response.status).toBe(200); expect(fetcher).toHaveBeenCalledTimes(2);
   });
-  it("returns a persistent HTTP failure after one retry", async () => {
+  it("returns a persistent HTTP failure only after five retries", async () => {
     const fetcher = vi.fn().mockImplementation(() => Promise.resolve(json(503))); vi.stubGlobal("fetch", fetcher);
-    expect((await requestJson("/fixture", {}, { retryDelayMs: 1 })).response.status).toBe(503); expect(fetcher).toHaveBeenCalledTimes(2);
+    vi.useFakeTimers();
+    const result = requestJson("/fixture");
+    await vi.runAllTimersAsync();
+    expect((await result).response.status).toBe(503); expect(fetcher).toHaveBeenCalledTimes(6);
   });
   it.each([400, 401, 403, 404, 409, 429, 500])("does not retry HTTP %s", async status => {
     const fetcher = vi.fn().mockResolvedValue(json(status)); vi.stubGlobal("fetch", fetcher);
@@ -25,16 +28,16 @@ describe("bounded UI JSON reads", () => {
   });
   it("recovers one dropped connection without an unbounded retry loop", async () => {
     const fetcher = vi.fn().mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValueOnce(json()); vi.stubGlobal("fetch", fetcher);
-    expect((await requestJson("/fixture", {}, { retryDelayMs: 1 })).data).toEqual({ ok: true }); expect(fetcher).toHaveBeenCalledTimes(2);
+    expect((await requestJson("/fixture", {}, { retryDelays: [1] })).data).toEqual({ ok: true }); expect(fetcher).toHaveBeenCalledTimes(2);
   });
   it("stops a stalled GET with a timeout after at most two attempts", async () => {
     vi.useFakeTimers(); const fetcher = vi.fn(stalled); vi.stubGlobal("fetch", fetcher);
-    const result = requestJson("/fixture", {}, { timeoutMs: 100, retryDelayMs: 5 }); const rejected = expect(result).rejects.toBeInstanceOf(RequestTimeoutError);
+    const result = requestJson("/fixture", {}, { timeoutMs: 100, retryDelays: [5] }); const rejected = expect(result).rejects.toBeInstanceOf(RequestTimeoutError);
     await vi.advanceTimersByTimeAsync(205); await rejected; expect(fetcher).toHaveBeenCalledTimes(2); expect(vi.getTimerCount()).toBe(0);
   });
   it("also bounds a response whose JSON body stalls after headers", async () => {
     vi.useFakeTimers(); const fetcher = vi.fn((_url, opts) => Promise.resolve({ status: 200, json: () => stalled(null, opts) })); vi.stubGlobal("fetch", fetcher);
-    const result = requestJson("/fixture", {}, { timeoutMs: 100, retryDelayMs: 5 }); const rejected = expect(result).rejects.toBeInstanceOf(RequestTimeoutError);
+    const result = requestJson("/fixture", {}, { timeoutMs: 100, retryDelays: [5] }); const rejected = expect(result).rejects.toBeInstanceOf(RequestTimeoutError);
     await vi.advanceTimersByTimeAsync(205); await rejected; expect(fetcher).toHaveBeenCalledTimes(2); expect(vi.getTimerCount()).toBe(0);
   });
   it.each(["POST", "PUT", "PATCH", "DELETE"])("never replays %s after a transient HTTP failure", async method => {
@@ -57,7 +60,7 @@ describe("bounded UI JSON reads", () => {
   });
   it("cancels the inter-attempt delay without starting another request", async () => {
     vi.useFakeTimers(); const fetcher = vi.fn().mockRejectedValue(new TypeError("network")); vi.stubGlobal("fetch", fetcher); const c = new AbortController();
-    const result = requestJson("/fixture", { signal: c.signal }, { retryDelayMs: 200 }); const rejected = expect(result).rejects.toMatchObject({ name: "AbortError" });
+    const result = requestJson("/fixture", { signal: c.signal }, { retryDelays: [200] }); const rejected = expect(result).rejects.toMatchObject({ name: "AbortError" });
     await vi.advanceTimersByTimeAsync(1); c.abort(); await rejected; expect(fetcher).toHaveBeenCalledTimes(1); expect(vi.getTimerCount()).toBe(0);
   });
   it("preserves the existing empty-JSON fallback and cleans up success timers", async () => {

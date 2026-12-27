@@ -30,7 +30,7 @@ export function uiFiles() {
     for (const e of fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true })) {
       const rel = `${dir}/${e.name}`;
       if (e.isDirectory()) {
-        if (rel !== "ui/locales" && rel !== "ui/vendor") walk(rel);
+        if (rel !== "ui/locales" && rel !== "ui/vendor" && rel !== "ui/voice/v2/model") walk(rel);
       } else if (e.name.endsWith(".js") && !SKIP.has(rel)) out.push(rel);
     }
   };

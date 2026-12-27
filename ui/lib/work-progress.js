@@ -35,6 +35,7 @@ export function liveTurnStatus(item, { reconnecting = false, stopping = false, a
   else if (reconnecting) state = 'reconnecting';
   else if (awaitingUser) state = 'awaitingUser';
   else if (operation) state = now - stepTime(operation) >= QUIET_MS ? 'uncertain' : 'operation';
+  else if (progress.last?.kind === 'retry' && stepTime(progress.last) > Math.max(messagesAt, textAt, item.interimUpdatedAt || 0, model?.at || 0)) state = 'modelRetry';
   else if (complete) state = progress.stale ? 'endUncertain' : 'waitingEnd';
   else if (progress.stale) state = 'uncertain';
   else if (latest?.status === 'streaming' || item.text && !item.textFinal && textAt > messagesAt) state = 'streaming';

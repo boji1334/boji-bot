@@ -2,14 +2,20 @@
 // 没有任何模型来源（Modelflare 或官方 API Key）→ 整页引导；已连接 → 侧栏 + 对话（信息面板按需），设置与机器人设置占满主区。
 import "./lib/browser-compat.js";
 import { render } from "preact";
-import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { setCustomSources } from "./lib/models.js";
+import { startWebSync } from "./lib/web-sync.js";
+import { composerDrafts } from "./lib/composer-drafts.js";
+import { hasActiveTransfers } from "./lib/attachment-transfers.js";
+import { adoptServerEffort, prefetchModelInfo } from "./components/model-picker.js";
 import { html, Icon, IconButton, DialogHost, Notice, Toasts, Splitter, tokenPx } from "./components/ui.js";
-import {completions,installCompletionSignals,setCompletionBots,observeCompletionAgent,pollCompletionTasks,acknowledgeCompletion} from "./lib/completions.js";
+import {completions,viewedConversation,installCompletionSignals,setCompletionBots,observeCompletionAgent,pollCompletionTasks,observeGroupHeads,acknowledgeCompletion} from "./lib/completions.js";
 
 
+import { WorkspaceTabs } from "./components/workspace-shell.js";
 import { Sidebar } from "./screens/sidebar.js";
 import { ChatScreen } from "./screens/chat.js";
+import { GroupScreen, GroupSheet } from "./screens/group.js";
 
 
 
@@ -23,6 +29,7 @@ import { BotAvatar, MAIN_CHAR } from "./components/avatar.js";
 
 import { CoachMark } from "./components/guide.js";
 import { api } from "./lib/api.js";
+import { useHostMemory } from "./components/host-memory.js";
 import {peekBootstrap} from "./lib/startup.js";
 import { loadGuide, setFocus, setGuideTrim } from "./lib/guide.js";
 import { setThemeMode } from "./lib/theme.js";
@@ -44,8 +51,6 @@ const NewBotScreen=lazyScreen(()=>import("./screens/configuration.js"),"NewBotSc
 const NeedsYouScreen=lazyScreen(()=>import("./screens/configuration.js"),"NeedsYouScreen");
 const BotAppScreen=lazyScreen(()=>import("./screens/configuration.js"),"BotAppScreen");
 const DiscoverScreen=lazyScreen(()=>import("./screens/configuration.js"),"DiscoverScreen");
-const GroupScreen=lazyScreen(()=>import("./screens/configuration.js"),"GroupScreen");
-const GroupSheet=lazyScreen(()=>import("./screens/configuration.js"),"GroupSheet");
 const Onboarding=lazyScreen(()=>import("./screens/configuration.js"),"Onboarding");
 
 // —— 路由：#/chat/<bot> · #/group/<群> · #/new · #/needs · #/settings/<tab>[/<row>] · #/bot/<bot>/settings[/<section>] ——
@@ -54,7 +59,7 @@ function parseHash() {
   if (kind === "settings") return { view: "settings", tab: TABS.some(([t]) => t === a) ? a : "general", row: b || "" };
   if (kind === "bot" && a && b === "settings") return { view: "bot-settings", botId: a, section: c || "" };
   const resultMessageId = b === "result" && /^[1-9]\d{0,15}$/.test(c) && Number.isSafeInteger(Number(c)) ? Number(c) : 0;
-  if (kind === "group" && a) return { view: "group", groupId: a, resultMessageId };
+  if (kind === "group" && a) return { view: "group", groupId: a, resultMessageId, focusMessage: b === "message" && /^[1-9][0-9]{0,14}$/.test(c) ? Number(c) : 0 };
   if (kind === "new") return { view: "new" };
   if (kind === "terminal") return { view: "terminal" };
   if (kind === "office") return { view: "office" };
@@ -65,9 +70,7 @@ function parseHash() {
   if (kind === "models") return { view: "settings", tab: "modelflare", row: "" }; // 旧链接
   return { view: "chat", botId: kind === "chat" ? a : "", resultMessageId: kind === "chat" && a ? resultMessageId : 0 };
 }
-const go = (path) => {
-  if (location.hash !== "#" + path) location.hash = path;
-};
+const routeKey = route => `${route.view}:${route.botId ?? route.groupId ?? route.catalogId ?? ""}`;
 
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 const mod = (e) => (isMac ? e.metaKey : e.ctrlKey);
@@ -83,24 +86,27 @@ function readLastBot() {
 function useLoader(fn, deps = [], seedPath, delayMs=0) {
   const [data, setData] = useState(()=>seedPath?peekBootstrap(seedPath)||null:null);
   const [err, setErr] = useState("");
-  const load = useCallback(
-    () =>
-      fn()
-        .then((d) => {
-          setData(d);
-          setErr("");
-          return d;
-        })
-        .catch((e) => {
-          setErr(e.message);
-        }),
-    deps,
-  );
+  const revision = useRef(0);
+  const replace = useCallback(next => {
+    revision.current++;
+    setData(next);
+    setErr("");
+  }, []);
+  const load = useCallback(async () => {
+    const current = ++revision.current;
+    try {
+      const next = await fn();
+      if (current === revision.current) replace(next);
+      return next;
+    } catch (error) {
+      if (current === revision.current) setErr(error.message);
+    }
+  }, deps);
   useEffect(() => {
     if(!delayMs){load();return;}
     const timer=setTimeout(load,delayMs);return()=>clearTimeout(timer);
   }, [load,delayMs]);
-  return [data, err, load, setData];
+  return /** @type {const} */ ([data, err, load, replace]);
 }
 
 function useInterval(fn, ms, active = true) {
@@ -159,12 +165,26 @@ function Palette({ commands, onClose }) {
 }
 
 
+const ifChanged = next => previous => JSON.stringify(previous) === JSON.stringify(next) ? previous : next;
+
+function canSwitchVersion() {
+  if (hasActiveTransfers() || !composerDrafts.canReload()) return false;
+  if (document.querySelector('[data-defer-update], [role="dialog"], [role="menu"], .nv-watch-action[aria-pressed="true"]')) return false;
+  const focused = document.activeElement;
+  if (focused?.matches('input, select, textarea, [contenteditable="true"]') &&
+      !(focused instanceof HTMLTextAreaElement && focused.matches(".composer-entry textarea") && !focused.value)) return false;
+  return !window.getSelection()?.toString();
+}
+
 function App() {
   // 订阅界面语言：切换语言时整棵树跟着重渲染（子组件里的 t() 都在渲染时取）
   const lang = useLang();
   const [route, setRoute] = useState(parseHash);
-  const [mf, mfErr, reloadMf] = useLoader(() => api("/modelflare", { timeoutMs: 10_000 }),[],"/modelflare");
-  const [status, , reloadStatus] = useLoader(() => api("/status"),[],"/status");
+  const routeRef = useRef(route);
+  const routeHash = useRef(location.hash);
+  const [mf, mfErr, reloadMf, setMf] = useLoader(() => api("/modelflare", { timeoutMs: 10_000 }),[],"/modelflare");
+  const [status, , reloadStatus, setStatus] = useLoader(() => api("/status"),[],"/status");
+  const hostMemory = useHostMemory(status?.platform === "darwin");
   // 新版本提示：服务端在后台查 GitHub，这里只读结果（启动约 20 秒后才有第一次结果，所以隔一分钟看一次）
   const [update, , reloadUpdate] = useLoader(() => api("/update"),[],undefined,5000);
   useInterval(reloadUpdate, 60_000);
@@ -177,9 +197,22 @@ function App() {
   // The roster is a local read and does not depend on model gateway readiness.
   // Fetch it beside the gateway state instead of adding another mobile RTT.
   const [botsData, botsErr, reloadBots, setBotsData] = useLoader(() => api("/bots"),[],"/bots");
-  const [groupsData, , reloadGroups] = useLoader(() => (connected ? api("/groups") : Promise.resolve(null)), [connected]);
+  const [groupsData, groupsErr, reloadGroups] = useLoader(() => api("/groups"));
+  useEffect(() => {
+    window.addEventListener("amb-web-update", reloadGroups);
+    return () => window.removeEventListener("amb-web-update", reloadGroups);
+  }, [reloadGroups]);
   const [groupSheet, setGroupSheet] = useState(null); // 建群 / 改群的弹窗：{ group? }
-  const [modelsData, , loadModels] = useLoader(() => (connected ? api("/models").then((d) => { setCustomSources(d.providers); return d; }) : Promise.resolve(null)), [connected]);
+  const [modelsData, modelsError, reloadModels] = useLoader(async () => {
+    if (!connected) return null;
+    const data = await api("/models");
+    if (data.error) throw new Error(data.error);
+    setCustomSources(data.providers);
+    return data;
+  }, [connected]);
+  const activePage = useRef(null);
+  const previousSources = useRef(null);
+  const retryModelsAt = useRef(0);
   // 目录 Bot：目录是空的时候界面和没有这个功能时一样
   const [catalogData, , reloadCatalog] = useLoader(() => api("/catalog"),[],undefined,1500);
   const catalog = catalogData ? catalogData.bots : [];
@@ -198,24 +231,86 @@ function App() {
   const [officeError, setOfficeError] = useState("");
   const officeOpen = route.view === "office";
   const [bgWorking, setBgWorking] = useState({});
+  const [backgroundStats, setBackgroundStats] = useState(null);
   // 「需要你」：件数（侧栏那一行，0 时没有）和每个机器人的件数、最早那件
   const [needs, setNeeds] = useState({ n: 0, bots: {} });
   const [localWorking, setLocalWorking] = useState({});
-  const [infoOpen, setInfoOpen] = useState(false);
+  const [widePanel, setWidePanel] = useState(() => matchMedia("(min-width: 1181px)").matches);
+  const [closedPanels, setClosedPanels] = useState(() => {
+    try {
+      const ids = JSON.parse(localStorage.getItem("boji.closedBotPanels") || "[]");
+      return new Set(Array.isArray(ids) ? ids.filter(id => typeof id === "string") : []);
+    } catch { return new Set(); }
+  });
+  const [drawerBot, setDrawerBot] = useState(null);
+  useEffect(() => {
+    const media = matchMedia("(min-width: 1181px)");
+    const resize = () => { setWidePanel(media.matches); setDrawerBot(null); };
+    media.addEventListener("change", resize);
+    return () => media.removeEventListener("change", resize);
+  }, []);
+  const lastPanel = useRef(null);
   const [filePreview,setFilePreview]=useState(null);
-  useEffect(()=>{const show=e=>{setInfoOpen(false);setFilePreview(e.detail);};window.addEventListener('amb-file-preview',show);return()=>window.removeEventListener('amb-file-preview',show);},[]);
-  useEffect(()=>setFilePreview(null),[route.view,route.botId,route.groupId]);
+  useEffect(()=>{const show=e=>{setDrawerBot(null);setFilePreview(e.detail);};window.addEventListener('amb-file-preview',show);return()=>window.removeEventListener('amb-file-preview',show);},[]);
   const [navOpen, setNavOpen] = useState(false);
-  useEffect(() => setNavOpen(false), [route]);
+  const [switchingRoute, setSwitchingRoute] = useState(false);
   const [palette, setPalette] = useState(false);
   const [settingsQ, setSettingsQ] = useState("");
   const [lastBot, setLastBot] = useState(readLastBot);
 
-  useEffect(() => {
-    const on = () => setRoute(parseHash());
-    window.addEventListener("hashchange", on);
-    return () => window.removeEventListener("hashchange", on);
+  activePage.current = { route, filePreview, palette, groupSheet, navOpen, switchingRoute, connected, modelsError, reloadModels };
+  useEffect(() => startWebSync({
+    api,
+    canReload() {
+      const page = activePage.current;
+      return !page.filePreview && !page.palette && !page.groupSheet && !page.navOpen && !page.switchingRoute &&
+        !["new", "preview", "app"].includes(page.route.view) && canSwitchVersion();
+    },
+    apply({ mf, status, settings, bots, sources }) {
+      setMf(ifChanged(mf));
+      setStatus(ifChanged(status));
+      setSettings(ifChanged(settings));
+      setBotsData(ifChanged(bots));
+      adoptServerEffort(settings.reasoningEffort);
+      const page = activePage.current;
+      const changed = sources !== null && previousSources.current !== null && previousSources.current !== sources;
+      if (sources !== null) previousSources.current = sources;
+      if (page.connected && (changed || (page.modelsError && Date.now() >= retryModelsAt.current))) {
+        retryModelsAt.current = Date.now() + 60_000;
+        void page.reloadModels();
+        prefetchModelInfo(true);
+      }
+    },
+  }), []);
+
+  const syncRoute = useCallback(() => {
+    if (location.hash === routeHash.current) return;
+    const next = parseHash();
+    if (routeKey(routeRef.current) !== routeKey(next)) {
+      lastPanel.current = null;
+      setFilePreview(null);
+      setDrawerBot(null);
+      setSwitchingRoute(true);
+    }
+    routeHash.current = location.hash;
+    routeRef.current = next;
+    setNavOpen(false);
+    setRoute(next);
   }, []);
+  const go = (path) => {
+    if (location.hash !== "#" + path) location.hash = path;
+    syncRoute();
+  };
+  useEffect(() => {
+    window.addEventListener("hashchange", syncRoute);
+    return () => window.removeEventListener("hashchange", syncRoute);
+  }, [syncRoute]);
+  useLayoutEffect(() => {
+    if (!switchingRoute) return;
+    let nextFrame;
+    const frame = requestAnimationFrame(() => { nextFrame = requestAnimationFrame(() => setSwitchingRoute(false)); });
+    return () => { cancelAnimationFrame(frame); if (nextFrame !== undefined) cancelAnimationFrame(nextFrame); };
+  }, [switchingRoute, route]);
 
   useInterval(() => api("/account").then(setAccount).catch(() => {}), 60_000, connected && managed);
   // 上手清单：连上 Modelflare 之后读进度（新用户在对话空状态里看到清单，老用户已做过的步骤会自动打勾）
@@ -240,8 +335,28 @@ function App() {
 
   const bots = botsData ? botsData.bots : null;
   useEffect(()=>setCompletionBots(bots||[]),[bots]);
+  useEffect(()=>observeGroupHeads(groupsData?.groups),[groupsData]);
   const wanted = route.botId || lastBot;
-  const bot = bots && (bots.find((b) => b.id === wanted) || bots[0]);
+  const bot = bots && (bots.find((b) => b.id === wanted) || (!route.botId ? bots[0] : null));
+  let viewedKey;
+  if (connected && (route.view === "chat" || route.view === "app")) viewedKey = bot?.id;
+  if (connected && route.view === "group" && bots && groupsData?.groups.some(g => g.id === route.groupId)) viewedKey = "group:" + route.groupId;
+  useLayoutEffect(() => {
+    viewedConversation.set(viewedKey);
+    return () => viewedConversation.set(undefined);
+  }, [viewedKey]);
+  const infoOpen = !!bot && !filePreview && (widePanel ? !closedPanels.has(bot.id) : drawerBot === bot.id);
+  function setInfoOpen(update) {
+    if (!bot) return;
+    const open = typeof update === "function" ? update(infoOpen) : update;
+    if (!widePanel) { setDrawerBot(open ? bot.id : null); return; }
+    setClosedPanels(previous => {
+      const next = new Set(previous);
+      if (open) next.delete(bot.id); else next.add(bot.id);
+      try { localStorage.setItem("boji.closedBotPanels", JSON.stringify([...next])); } catch {}
+      return next;
+    });
+  }
   useEffect(() => {
     if (!bot) return;
     try {
@@ -255,12 +370,11 @@ function App() {
   const panelOpen = route.view === "chat" && infoOpen && !!bot && !filePreview;
   // 目录 Bot 的主界面是专属界面；被安全原因下架的退回普通对话
   const isAppBot = (b) => !!b && b.origin === "catalog" && !b.app?.removed?.security;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (route.view === "chat" && isAppBot(bot)) go(`/app/${encodeURIComponent(bot.id)}`);
   }, [route.view, bot && bot.id, bot && bot.origin]);
   const panelFx = usePresence(panelOpen, "--dur-slow");
-  const lastPanel = useRef(null);
-  if (panelOpen) lastPanel.current = bot;
+  if (panelOpen) lastPanel.current = {bot, route: routeKey(route)};
   // 侧栏 / 信息面板的宽度：拖分隔条调整，存在本机偏好里（lib/prefs.js 把它写成 <html> 上的 --side-w-user / --panel-w-user）
   const { sideW, panelW, previewW } = useStore(prefs);
   const appRef = useRef(null);
@@ -283,20 +397,12 @@ function App() {
     const resize = () => { if (!media.matches) setNavOpen(false); };
     document.addEventListener("keydown", key, true);
     media.addEventListener("change", resize);
-    return () => { cancelAnimationFrame(frame); document.removeEventListener("keydown", key, true); media.removeEventListener("change", resize); if (previous?.isConnected) previous.focus(); };
+    return () => { cancelAnimationFrame(frame); document.removeEventListener("keydown", key, true); media.removeEventListener("change", resize); if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
   }, [navOpen]);
   /** 拖宽一侧时最多还能给多宽：窗口 − 另一侧那一列此刻的宽度 − 主区最小宽度 */
   const room = (otherCol) => () => window.innerWidth - tokenPx(otherCol, 0, appRef.current || undefined) - tokenPx("--main-w-min", 0);
 
   const models = modelsData ? modelsData.models : null;
-  const modelsError = modelsData && modelsData.error ? modelsData.error : "";
-  const reloadModels = () =>
-    api("/models")
-      .then((d) => {
-        loadModels();
-        return d;
-      })
-      .catch(failed);
 
   // 侧栏的预览、待审批数与"工作中"
   const pollSide = useCallback(() => {
@@ -334,14 +440,21 @@ function App() {
           for (const [id, h] of Object.entries(a.hosts || {})) map[id] = Number(h.activeTurns || 0) > 0;
           for (const id of a.busy || []) map[id] = true;
           observeCompletionAgent(a);
-          setAgentWorking(map);
+          setAgentWorking(ifChanged(map));
           if (a.office) { setOffice({ ...a.office, receivedAt: Date.now() }); setOfficeError(""); }
           const bg = {};
           for (const [id, n] of Object.entries(a.background || {})) if (Number(n) > 0) bg[id] = true;
-          setBgWorking(bg);
-          setNeeds({ n: Number(a.attention) || 0, bots: a.needs || {} });
+          setBgWorking(ifChanged(bg));
+          setBackgroundStats(ifChanged(a.backgroundQueued ? {
+            running: a.background, queued: a.backgroundQueued, waiting: a.backgroundWaiting || {}, limit: a.backgroundLimit,
+          } : null));
+          setNeeds(ifChanged({ n: Number(a.attention) || 0, bots: a.needs || {} }));
         })
-        .catch((e) => { if (officeOpen && sequence === pollSequence.current) setOfficeError(e.message); })
+        .catch((e) => {
+          if (sequence !== pollSequence.current) return;
+          setBackgroundStats(null);
+          if (officeOpen) setOfficeError(e.message);
+        })
         .finally(() => { if (pollFlight.current?.promise === promise) pollFlight.current = null; });
       pollFlight.current = { office: officeOpen, promise };
       return promise;
@@ -376,7 +489,8 @@ function App() {
     go(`/settings/${tab}${row ? "/" + row : ""}`);
   };
   const openChat = (id) => {
-    if(id)acknowledgeCompletion(id);
+    if (completions.get()[id]?.kind === "attention") acknowledgeCompletion(id);
+
     if (id) setLastBot(id);
     const target = id || (bot && bot.id) || "";
     go(`/${isAppBot((bots || []).find((b) => b.id === target)) ? "app" : "chat"}/${encodeURIComponent(target)}`);
@@ -389,7 +503,7 @@ function App() {
     reloadCatalog();
     setLastBot(b.id);
     history.replaceState(null, "", `#/app/${encodeURIComponent(b.id)}`);
-    setRoute(parseHash());
+    syncRoute();
   };
   const newBot = () => go("/new");
   // 清单里点一项：回到对话页，引导卡片指着要点的地方
@@ -418,8 +532,7 @@ function App() {
   const onCreated = async (b) => {
     await reloadBots();
     setLastBot(b.id);
-    location.hash = `/chat/${encodeURIComponent(b.id)}`;
-    setRoute(parseHash()); // 不等 hashchange：占位行和新行不同时出现
+    go(`/chat/${encodeURIComponent(b.id)}`);
   };
   // 先从列表里拿掉：不留给对话页去请求已经删掉的机器人。正在看它时，换到列表里挨着它的那个，而不是跳回第一个
   const onDeleted = (id) => {
@@ -490,6 +603,7 @@ function App() {
     ...[["system", t("common.lang.system")], ...LANGS.map((l) => [l, LANG_NAMES[l]])]
       .filter(([v]) => v !== getLangPref())
       .map(([v, name]) => ({ label: t("app.cmd.lang", { name }), keys: t("app.cmd.langKeys"), run: () => setLang(v) })),
+    ...(groupsData?.groups || []).map(g => ({label: g.name, keys: "group " + g.id, run: () => openGroup(g.id)})),
     ...(bots || []).map((b) => ({ label: t("app.cmd.switchBot", { name: b.name }), keys: "bot switch " + b.id, run: () => openChat(b.id) })),
   ];
 
@@ -512,10 +626,10 @@ function App() {
   const view = route.view;
   const groups = groupsData ? groupsData.groups : [];
   const routedGroup = view === "group" ? groups.find((g) => g.id === route.groupId) : null;
-  const panelBot = view === "chat" && infoOpen && bot && !filePreview;
-  const shownPanel = panelFx.mounted ? panelBot || lastPanel.current : null;
+  const panelBot = view === "chat" && infoOpen ? bot : null;
+  const shownPanel = panelFx.mounted && lastPanel.current?.route === routeKey(route) ? panelBot || lastPanel.current.bot : null;
   const routedBot = view === "bot-settings" && bots ? bots.find((b) => b.id === route.botId) : null;
-  return html`<div class=${`app${panelBot ? " with-panel" : ""}${filePreview?' with-file-preview':''}${navOpen ? " mobile-nav-open" : ""}`} ref=${appRef}>
+  return html`<div class=${`app${panelBot ? " with-panel" : ""}${filePreview?' with-file-preview':''}${navOpen ? " mobile-nav-open" : ""}${switchingRoute ? " route-switch" : ""}`} ref=${appRef}>
     ${view === "settings"
       ? html`<${SettingsSide} tab=${route.tab} query=${settingsQ} onQuery=${setSettingsQ} onTab=${(t) => openSettings(t)} onBack=${() => openChat()}
           username=${status && status.username} account=${managed ? account : null} />`
@@ -529,25 +643,32 @@ function App() {
     <main class="main">
       <div class="mobile-nav">
         <${IconButton} icon="panel" label=${t(navOpen ? "app.closeNavigation" : "app.openNavigation")} aria-expanded=${navOpen} onClick=${() => setNavOpen(v => !v)} />
-        <span>${view === "terminal" ? t("custom.terminal.title") : officeOpen ? t("office.title") : bot?.name || "boji1334yd-bot"}</span>
+        <span>${view === "terminal" ? t("custom.terminal.title") : officeOpen ? t("office.title") : (view === "group" ? routedGroup?.name : bot?.name) || "boji1334yd-bot"}</span>
       </div>
-      ${view === "chat" && bot && html`<${ChatScreen} key=${bot.id} bot=${bot} resultMessageId=${route.resultMessageId} models=${models} modelsError=${modelsError} reloadModels=${reloadModels}
+      <${WorkspaceTabs} route=${route} bot=${bot} bots=${bots} groups=${groups} go=${go}
+        onChoose=${() => setPalette(true)} onBot=${openChat} onGroup=${openGroup} />
+      ${view === "chat" && bot && !isAppBot(bot) && html`<${ChatScreen} resultMessageId=${route.resultMessageId} key=${bot.id} bot=${bot} models=${models} modelsError=${modelsError} reloadModels=${reloadModels}
         defaultModel=${settings && settings.defaultModel} infoOpen=${infoOpen} onToggleInfo=${() => {setFilePreview(null);setInfoOpen((v) => !v);}}
         onWorking=${onWorking} pending=${pending[bot.id] || 0} serverBusy=${!!agentWorking[bot.id]} onOpenSettings=${openSettings} onOpenBotSettings=${openBotSettings} onBotUpdated=${onBotUpdated}
-        account=${managed ? account : null} onAccount=${setAccount} />`}
-      ${view === "terminal" && html`<${TerminalScreen}/>`}
+        account=${managed ? account : null} onAccount=${setAccount} hostMemory=${hostMemory} />`}
+      ${view === "chat" && route.botId && bots?.length && !bot && html`<div class="empty-state"><b>${t("app.botMissing")}</b><button type="button" class="text" onClick=${() => go("/chat/")}>${t("app.backToChat")}</button></div>`}
+      ${view === "terminal" && html`<${TerminalScreen} bots=${bots}/>`}
       ${view === "office" && html`<${OfficeScreen} bots=${bots} botsError=${botsErr} snapshot=${office} error=${officeError} previews=${previews} onRefresh=${pollWorking} onRetryBots=${reloadBots} onChat=${openChat} onNeeds=${openNeeds} onNew=${newBot} />`}
       ${view === "discover" && html`<${DiscoverScreen} catalog=${catalog} onOpen=${openCatalog} />`}
       ${(view === "preview" || (view === "app" && bot && bot.app)) && html`<${BotAppScreen} key=${view === "preview" ? route.catalogId : bot.app.catalogId} catalogId=${view === "preview" ? route.catalogId : bot.app.catalogId} bot=${view === "preview" ? (bots || []).find((b) => b.app?.catalogId === route.catalogId) || null : bot}
-        onInstalled=${onInstalled} onBotUpdated=${onBotUpdated} onOpenBotSettings=${openBotSettings} onOpenSettings=${openSettings}
+        onInstalled=${onInstalled} onBotUpdated=${onBotUpdated} onOpenBotSettings=${openBotSettings} onOpenSettings=${openSettings} hostMemory=${hostMemory}
         chatProps=${{ models, modelsError, reloadModels, defaultModel: settings && settings.defaultModel, onWorking, pending: (bot && pending[bot.id]) || 0, serverBusy: !!(bot && agentWorking[bot.id]), onOpenSettings: openSettings, onOpenBotSettings: openBotSettings, onBotUpdated, account: managed ? account : null, onAccount: setAccount }} />`}
-      ${view === "group" && routedGroup && bots && html`<${GroupScreen} key=${routedGroup.id} group=${routedGroup} resultMessageId=${route.resultMessageId} bots=${bots} models=${models} modelsError=${modelsError} reloadModels=${reloadModels} onEdit=${() => setGroupSheet({ group: routedGroup })} onOpenSettings=${openSettings} onChanged=${reloadGroups} />`}
+      ${view === "group" && routedGroup && bots && html`<${GroupScreen} resultMessageId=${route.resultMessageId} key=${routedGroup.id} group=${routedGroup} focusMessage=${route.focusMessage} bots=${bots} defaultModel=${settings?.defaultModel} models=${models} modelsError=${modelsError} reloadModels=${reloadModels} onEdit=${() => setGroupSheet({ group: routedGroup })} onOpenSettings=${openSettings} onChanged=${reloadGroups} hostMemory=${hostMemory} />`}
+      ${view === "group" && !groupsData && html`<div class="empty-state" role="status">
+        ${groupsErr ? html`<${Notice} tone="red" action=${html`<button type="button" class="btn" onClick=${reloadGroups}>${t("common.retry")}</button>`}>${t("chat.error.loadHistory", {error: groupsErr})}<//>` : t("common.loading")}
+      </div>`}
       ${view === "group" && groupsData && !routedGroup && html`<div class="empty-state"><b>${t("app.groupMissing")}</b><button type="button" class="text" onClick=${() => openChat()}>${t("app.backToChat")}</button></div>`}
       ${(view === "new" || (view === "chat" && bots && !bots.length)) && html`<${NewBotScreen} first=${!!bots && !bots.length}
         onCreated=${onCreated} onCancel=${bots && bots.length ? () => openChat() : null} />`}
       ${view === "settings" && html`<${SettingsScreen} onClose=${() => openChat()} tab=${route.tab} query=${settingsQ} onQuery=${setSettingsQ} onTab=${(t) => openSettings(t)} focusRow=${route.row}
-        mf=${mf} onMfChanged=${reloadMf} onSettings=${setSettings} models=${models} modelsError=${modelsError} reloadModels=${reloadModels}
-        status=${status} update=${update} bots=${bots} onOpenBotSettings=${openBotSettings} account=${managed ? account : null} onAccount=${setAccount} />`}
+        mf=${mf} onMfChanged=${reloadMf} settings=${settings} onSettings=${setSettings} models=${models} modelsError=${modelsError} reloadModels=${reloadModels}
+        status=${status} update=${update} bots=${bots} onOpenBotSettings=${openBotSettings} account=${managed ? account : null} onAccount=${setAccount}
+        backgroundStats=${connected ? backgroundStats : null} onBotUpdated=${() => Promise.all([reloadBots(), pollWorking()])} />`}
       ${view === "needs" && html`<${NeedsYouScreen} multiBot=${!!bots && bots.length > 1} onChanged=${pollWorking} onOpenChat=${openChat} onRelogin=${relogin} onOpenBotSettings=${openBotSettings} />`}
       ${view === "bot-settings" && routedBot && html`<${BotSettingsScreen} key=${routedBot.id} bot=${routedBot} section=${route.section}
         models=${models} modelsError=${modelsError} reloadModels=${reloadModels} defaultModel=${settings && settings.defaultModel}
@@ -560,9 +681,9 @@ function App() {
     ${shownPanel && html`<div class=${`panel-scrim${panelFx.leaving ? " leaving" : ""}`} onClick=${() => setInfoOpen(false)}></div>`}
     ${filePreview && html`<${Splitter} class="split-preview" size="--preview-w" edge="end" label=${t("custom.filePreview.resize")} value=${previewW} room=${room("--side-col")} constrainToRoom=${true}
       onCommit=${(v) => setPrefs({ previewW: v })} />`}
-    ${filePreview&&html`<${FilePreview} key=${filePreview.conv+':'+filePreview.file.path} selection=${filePreview} onClose=${()=>setFilePreview(null)}/>`}
+    ${filePreview&&html`<${FilePreview} key=${filePreview.draftId ?? (filePreview.conv+':'+filePreview.file.path)} selection=${filePreview} onClose=${()=>setFilePreview(null)}/>`}
     ${shownPanel && !filePreview && html`<${InfoPanel} key=${shownPanel.id} bot=${shownPanel} leaving=${panelFx.leaving} onClose=${() => setInfoOpen(false)}
-      onOpenBotSettings=${() => openBotSettings(shownPanel.id)} onOpenChat=${() => setInfoOpen(false)} onOpenConnections=${(row) => openSettings("connections", row || "")} />`}
+      onOpenBotSettings=${() => openBotSettings(shownPanel.id)} onOpenChat=${() => setDrawerBot(null)} onOpenGroup=${openGroup} onOpenConnections=${(row) => openSettings("connections", row || "")} />`}
     <${CoachMark} bot=${view === "chat" ? bot : null} view=${view} infoOpen=${!!panelBot} />
     ${palette && html`<${Palette} commands=${commands} onClose=${() => setPalette(false)} />`}
     ${groupSheet && bots && html`<${GroupSheet} group=${groupSheet.group} bots=${bots} onClose=${() => setGroupSheet(null)}

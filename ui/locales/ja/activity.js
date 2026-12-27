@@ -1,4 +1,7 @@
 export default {
+  commandRunActive: "コマンド実行中 · 全 {count} 件",
+  commandRunFinished: "コマンドを {count} 件実行",
+  commandRunErrors: "失敗 {count} 件",
   "streamMessageTyping": "返信を出力中",
   "streamMessageComplete": "この返信の出力が完了しました",
   "streamMessageInterrupted": "出力が中断されました。受信済みの内容を表示しています",
@@ -38,6 +41,7 @@ export default {
   "stepFor": "{step}、{d} 経過",
   "processRecords": "このターンの実行記録",
   "processCount": "実行記録 · {count} 件",
+  "turnCommands": "このターンのコマンド · {count} 件",
   "progressHistory": "以前の進捗 · {count} 件",
   "olderUpdates": "以前の進捗を {count} 件表示",
   "olderOperations": "以前の操作を {count} 件表示",

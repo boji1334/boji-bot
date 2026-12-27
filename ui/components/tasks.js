@@ -11,6 +11,7 @@ import { html, Icon, Notice } from "./ui.js";
 import { ActivityLine } from "./activity.js";
 import {CurrentTaskProgress} from './task-progress.js';
 import {currentTaskRun} from '../lib/task-progress.js';
+import { refreshTask, watchTask } from "../lib/task-watch.js";
 import { RuleRow } from "./rules.js";
 import { api } from "../lib/api.js";
 import { confirmSheet, failed, toast } from "../lib/store.js";
@@ -21,10 +22,15 @@ import { t, has, getLang } from "../lib/i18n.js";
 /** 阶段 → 状态点 */
 export function stageDot(stage) {
   if (!stage) return "";
+  if (stage.signal) return stage.signal === "queued" ? "" : "warn";
   if (stage.key === "failed") return "err";
   if (stage.group === "working") return "ok";
   if (stage.group === "needs") return "warn";
   return "";
+}
+
+export function stageLabel(stage) {
+  return stage.signal ? t(`group.monitor.${stage.signal}`) : stage.label;
 }
 
 /** 估算的花费到了一分钱才显示（之前什么都不写） */
@@ -56,6 +62,7 @@ function whenIn(at, now = Date.now()) {
  * 等你的说什么时候怎么了（「5 分钟前问了你一个问题」）；结束了的再加花了多少（「15:33 完成，花了约 $0.02」）
  */
 export function taskSub(task, now = Date.now()) {
+  if (task.stage.signal) return stageLabel(task.stage);
   const k = stageName(task.stage);
   const spent = hasCost(task.spentUsd) ? money(task.spentUsd) : "";
   if (task.stage.group === "working") {
@@ -108,16 +115,22 @@ export function TaskDetail({ task, onChanged, origin = true, question = true, on
   const id = encodeURIComponent(task.id);
   useEffect(() => {
     if (data) return;
-    let on = true;
-    const load = () => api(`/tasks/${id}`).then(x=>{if(on){setD(x);setLoadError("");}},e=>{if(on)setLoadError(e.message);});
-    load();
-    if (!working) return () => (on = false);
-    const timer = setInterval(load, 3000);
-    return () => {
-      on = false;
-      clearInterval(timer);
+    const receive = (value, error) => {
+      if (value) setD(value);
+      setLoadError(error?.message || "");
     };
-  }, [task.id, working, task.updatedAt, tick]);
+    if (working) {
+      const stop = watchTask(task.id, receive);
+      if (tick) refreshTask(task.id);
+      return stop;
+    }
+    const controller = new AbortController();
+    api(`/tasks/${id}`, { signal: controller.signal }).then(
+      value => { if (!controller.signal.aborted) receive(value); },
+      error => { if (!controller.signal.aborted) receive(null, error); },
+    );
+    return () => controller.abort();
+  }, [task.id, working, working ? null : task.updatedAt, tick, data]);
   const now = Date.now();
   const runs = d?.runs || [];
   const currentRun=currentTaskRun(view,runs);
@@ -158,9 +171,9 @@ export function TaskDetail({ task, onChanged, origin = true, question = true, on
   const budget = hasCost(view.spentUsd) ? t("tasks.costOf", { spent: money(view.spentUsd), budget: money(view.budgetUsd) }) : money(view.budgetUsd);
   const asked = question && view.question;
   return html`<div class=${`task-detail${showStage?" task-detail-full":""}`}>
-    ${showStage && html`<div class="task-overview-stage"><span class=${`dot ${stageDot(view.stage)}`}></span> ${view.stage.label}</div>`}
+    ${showStage && html`<div class="task-overview-stage"><span class=${`dot ${stageDot(view.stage)}`}></span> ${stageLabel(view.stage)}</div>`}
     ${view.latest&&(!currentRun||view.updatedAt>=(currentRun.startedAt||currentRun.queuedAt||0))&&html`<section class="task-latest-card"><div class="task-section-label">${t('custom.finish.latest')}</div><p>${view.latest}</p></section>`}
-    ${currentRun&&html`<${CurrentTaskProgress} key=${currentRun.id} taskId=${view.id} run=${currentRun}/>`}
+    ${currentRun && currentRun.state !== "queued" && html`<${CurrentTaskProgress} key=${currentRun.id} taskId=${view.id} run=${currentRun}/>`}
     ${loadError&&html`<div class="task-load-error" role="status">${loadError}<button class="text" onClick=${reload}>${t('common.retry')}</button></div>`}
     <details class="task-facts"><summary><${Icon} name="info" size="sm" />${t('custom.finish.taskInfo')}<${Icon} name="chevRight" size="xs" /></summary><div class="task-facts-body">
     ${from && html`<div class="task-line"><span class="t-label">${t("tasks.origin")}</span>
@@ -181,6 +194,22 @@ export function TaskDetail({ task, onChanged, origin = true, question = true, on
     ${view.cleanupAt > 0 && html`<div class="task-line"><span class="t-label">${t("tasks.cleanup")}</span>
       <span class="v">${t("tasks.cleanupOn", { date: fmtDay(view.cleanupAt) })}</span><button type="button" class="text" disabled=${busy === "keep"} onClick=${keep}>${t("tasks.keep")}</button></div>`}
     </div></details>
+    ${!!d?.checkpoints?.length && html`<details class="task-facts">
+      <summary><${Icon} name="clock" size="sm" />${t("group.monitor.checkpoints")}<${Icon} name="chevRight" size="xs" /></summary>
+      <div class="task-facts-body">
+        ${d.checkpoints.map(record => html`<section class="task-checkpoint">
+          <time>${fmtSep(record.at)}${record.repeats > 1 && " × " + record.repeats}</time>
+          ${record.gap && !record.summary.includes(record.gap) && html`<p class="work-warning">${record.gap}</p>`}
+          <p>${record.summary}</p>
+          ${record.verification && html`<p>${record.verification}</p>`}
+          ${record.action && html`<p>${t("group.monitor.action")} · ${record.action}</p>`}
+          ${record.evidence.map(file => html`<details>
+            <summary>${file.name} · ${file.sha256.slice(0, 12)}</summary>
+            <code class="selectable">${JSON.stringify({ ...file.run, metrics: file.metrics, sha256: file.sha256 }, null, 2)}</code>
+          </details>`)}
+        </section>`)}
+      </div>
+    </details>`}
     ${runs.length>0&&html`<section class="task-runs"><div class="task-section-label">${t('custom.finish.runHistory')}<span>${runs.length}</span></div>
       ${runs.slice(-runLimit).reverse().map(r=>html`<div class=${`task-run ${r.state}`} key=${r.id}>
         <${Icon} name=${r.state==='running'?'pulse':r.outcome==='done'?'check':r.outcome==='failed'?'alert':'clock'} size="sm" />
@@ -205,7 +234,7 @@ export function TaskChip({ task, onChanged, data }) {
   return html`<div class=${`task-chip${open ? " open" : ""}`}>
     <button type="button" class="task-pill" aria-expanded=${open} title=${open ? t("tasks.collapse") : t("tasks.view")} onClick=${() => setOpen(!open)}>
       <span class=${`dot ${dot}`} aria-hidden="true"></span>
-      <span class="l">${has(k) ? t(k, { title }) : t("tasks.chipAny", { title, stage: task.stage.label })}</span>
+      <span class="l">${!task.stage.signal && has(k) ? t(k, { title }) : t("tasks.chipAny", { title, stage: stageLabel(task.stage) })}</span>
       <${Icon} name="chevRight" size=${12} class="chev" />
     </button>
     ${open && html`<${TaskDetail} task=${task} origin=${false} onChanged=${onChanged} data=${data} />`}

@@ -1,4 +1,4 @@
-import type { SavedCompletion } from "../mobile/completion.js";
+import { webCompletionRoute, type SavedCompletion } from "../notifications/web-completion.js";
 import { nativeOperation } from "../agent/native-controls.js";
 import { attachmentContext } from "./attachment-text.js";
 import { WorkspaceError } from '../workspaces/service.js';
@@ -21,11 +21,12 @@ import { segmentInput, type ChatPlace } from "../agent/prompts/index.js";
 import { clearInflight, markInflight, takeNotice } from "./recovery.js";
 import { pwshProbe, pwshStatusLine } from "../agent/pwsh.js";
 import { isBotProviderModel } from "../modelflare.js";
+import { isAccountCliModel } from "../llm/antigravity.js";
 import type { ApprovalRow, Conversation } from "../store/db.js";
 import type { AccessControl } from "./access.js";
 import { takeTaskNotes } from "../tasks/service.js";
 import { t } from "../i18n/index.js";
-import { localProxyFailureHint } from "../network-error.js";
+import { modelNetworkFailureHint } from "../network-error.js";
 
 const log = logger("runtime");
 
@@ -109,7 +110,8 @@ export interface RuntimeOptions {
   contextMessages: number;
   contextChars: number;
   /** 这个模型该带的推理强度（用户选了、模型也支持时）；纯对话路径用，代理路径由 AgentHost 自己带 */
-  reasoningEffort?: (model: string) => Promise<string | undefined>;
+  reasoningEffort?: (model: string, conversationId: string) => Promise<string | undefined>;
+  serviceTier?: (model: string, conversationId: string) => Promise<"priority" | undefined>;
   /** DSH 代理宿主；缺省或不可用时走纯对话路径 */
   agent?: AgentManager;
   /**
@@ -129,6 +131,11 @@ export interface RuntimeOptions {
 const help = () => t("runtime.help");
 
 /** 一条正在处理的消息（各渠道都有）：/stop、网页的停止按钮经 abort 中止它 */
+export interface FollowupControl {
+  mode: "queue" | "steer";
+  promote?: () => Promise<boolean>;
+}
+
 interface Inflight {
   botId: string;
   since: number;
@@ -139,7 +146,11 @@ interface Inflight {
   /** 让出渠道的串行队列：代理收下这条消息（或这条并进了进行中的回合）后，后来的消息不必再等它结束 */
   release?: () => void;
   /** 用户消息已经存进历史（交给代理时就存，保证插进来的消息排在它后面） */
-  userStored?: boolean;
+  userMessageId?: number;
+  existingUserMessageId?: number;
+  replyToId?: number;
+  inputText?: string;
+  onUserStored?: (id: number) => void;
   inputFiles?: string[];
   inputContext?: string;
   skills?: import("../agent/skills.js").SkillRef[];
@@ -176,7 +187,10 @@ export class TurnSaid {
   readonly observer = {
     onEvent: (type: string, data: any) => {
       if (type === "turn/start" || (type === "turn/end" && data?.reason?.kind !== "done")) this.goalCompleted = false;
-      if (type === "goal/updated") this.goalCompleted = data?.completedInTurn === true;
+      if (type === "goal/updated") {
+        if (data?.completedInTurn === true) this.goalCompleted = true;
+        else if (data?.goal?.status !== "complete") this.goalCompleted = false;
+      }
     },
     onMessage: (update: import("../agent/reply-stream.js").AssistantTextUpdate) => {
       if (this.provisional) {
@@ -291,7 +305,7 @@ export class BotRuntime {
     return list;
   }
 
-  private async resolveModel(convModel: string, botModel: string): Promise<string> {
+  async resolveModel(convModel: string, botModel: string): Promise<string> {
     const m = convModel || botModel || this.opts.defaultModel();
     if (m) return m;
     const list = await this.listModels();
@@ -310,7 +324,7 @@ export class BotRuntime {
    * signal：网页的停止按钮（排队时就停了也算）；/stop 经 stop() 走同一条路。纯对话中止模型请求并保留已生成的部分，
    * 代理回合交给代理之前直接收尾，之后由代理中止。
    */
-  async handle(ev: InboundEvent, out: ReplySession, opts: { signal?: AbortSignal } = {}): Promise<void> {
+  async handle(ev: InboundEvent, out: ReplySession, opts: { followup?: FollowupControl; signal?: AbortSignal; existingUserMessageId?: number; inputText?: string; onUserStored?: (id: number) => void } = {}): Promise<void> {
     const { store } = this.opts;
     // 兜底：不在允许名单里的人不建会话、不进模型（正常已在 interceptReply 拦下）
     if (this.opts.access && !this.opts.access.allowed(ev)) {
@@ -322,7 +336,9 @@ export class BotRuntime {
     const conv = store.ensureConversation(bot.id, ev.channel, ev.conversation.id, ev.sender.name || ev.sender.id, ev.conversation.kind === "group" ? "group" : "dm");
     // 回复和之后的主动消息走这个账号
     if (ev.account && conv.account !== ev.account) store.setConversationAccount(conv.id, ev.account);
-    const t: Inflight = { skills: ev.skills, workspaceSignature: ev.workspaceSignature ?? this.opts.agent?.workspaces?.signature(bot.id), botId: bot.id, since: Date.now(), abort: new AbortController(), release: KeyedQueue.releaser() };
+    const t: Inflight = { skills: ev.skills, workspaceSignature: ev.workspaceSignature ?? this.opts.agent?.workspaces?.signature(bot.id), botId: bot.id, since: Date.now(), abort: new AbortController(), release: KeyedQueue.releaser(),
+      userMessageId: opts.existingUserMessageId, existingUserMessageId: opts.existingUserMessageId,
+      replyToId: opts.existingUserMessageId, inputText: opts.inputText, onUserStored: opts.onUserStored };
     const link = () => t.abort.abort();
     if (opts.signal?.aborted) link();
     else opts.signal?.addEventListener("abort", link, { once: true });
@@ -333,7 +349,7 @@ export class BotRuntime {
     const text = eventText(ev);
     if (text) markInflight(store, conv.id, text);
     try {
-      await this.handleMessage(ev, out, bot, conv.id, t, done.prior);
+      await this.handleMessage(ev, out, bot, conv.id, t, done.prior, opts.followup);
     } finally {
       opts.signal?.removeEventListener("abort", link);
       done.leave();
@@ -376,6 +392,15 @@ export class BotRuntime {
    * 之后还有关"正在输入"（微信要一次网络请求）、让出会话，在那之间退出或崩溃，下次启动不该再说"没处理完，请重新发送"。
    * 并进这一轮的消息随它一起答完了；会话里还有排着、没答的消息时标记留着。
    */
+  /** Publish the actual history identity once, before releasing the input queue. */
+  private saveUserInput(convId: string, text: string, run: Inflight): number {
+    if (run.userMessageId !== undefined) return run.userMessageId;
+    const id = this.opts.store.addMessage(convId, "user", text, undefined, { files: run.inputFiles, inputText: run.inputText });
+    run.userMessageId = run.replyToId = id;
+    run.onUserStored?.(id);
+    return id;
+  }
+
   private answered(convId: string, run: Inflight): void {
     if (run.interrupted) return;
     for (const x of this.inflight.get(convId) ?? []) if (x !== run && !x.steered) return;
@@ -386,7 +411,7 @@ export class BotRuntime {
     }
   }
 
-  private async handleMessage(ev: InboundEvent, out: ReplySession, bot: NonNullable<ReturnType<Store["getBot"]>>, convId: string, run: Inflight, prior: Promise<void> | undefined): Promise<void> {
+  private async handleMessage(ev: InboundEvent, out: ReplySession, bot: NonNullable<ReturnType<Store["getBot"]>>, convId: string, run: Inflight, prior: Promise<void> | undefined, followup?: FollowupControl): Promise<void> {
     const { store } = this.opts;
     const signal = run.abort.signal;
     try { this.opts.agent?.workspaces?.preflight(bot.id,run.workspaceSignature); } catch(e) { await out.apply({type:"text",text:(e as Error).message}); return; }
@@ -408,13 +433,35 @@ export class BotRuntime {
     // 前面还有消息在处理：代理回合进行中就把这条并进去（模型下一步看到，回复一起给），否则排在它们后面。
     // 命令（/model、/reset…）不并入，等前面的处理完
     if (prior) {
-      if (!ev.skills?.length && agent?.available && !signal.aborted && !text.startsWith("/") && this.opts.modelKind?.(store.getConversation(convId)?.model || bot.defaultModel || this.opts.defaultModel()) !== "image" && (await this.steer(agent, bot.id, convId, text, images, out, run))) {
+      const trySteer = async () => {
+        if (ev.skills?.length || !agent?.available || signal.aborted || text.startsWith("/")) return false;
+        if (this.opts.modelKind?.(store.getConversation(convId)?.model || bot.defaultModel || this.opts.defaultModel()) === "image") return false;
+        agent.workspaces?.preflight(bot.id, run.workspaceSignature);
+        return this.steer(agent, bot.id, convId, text, images, out, run);
+      };
+      if (followup) {
+        // Registration fixes FIFO order. Release intake so later drafts can be promoted individually.
+        let pending: Promise<boolean> | undefined;
+        followup.promote = () => pending ??= trySteer().finally(() => {
+          if (run.steered) delete followup.promote;
+          else pending = undefined;
+        });
+        run.release?.();
+        try {
+          if (followup.mode === "steer") await followup.promote();
+          await prior;
+        } finally {
+          delete followup.promote;
+          await pending;
+        }
+      } else {
+        await trySteer();
         await prior;
-        // 应用正在退出、它并进的那一轮没做完：重启标记留着（下次启动告诉用户）
+      }
+      if (run.steered) {
         if (this.closing) run.interrupted = true;
         return;
       }
-      await prior;
     }
     // 前面的消息可能换了模型（/model）
     const conv = { id: convId, model: store.getConversation(convId)?.model ?? "" };
@@ -424,10 +471,10 @@ export class BotRuntime {
     if (signal.aborted) {
       const msg = stoppedText(Date.now() - run.since);
       if (!text.startsWith("/")) {
-        if (!run.userStored) store.addMessage(conv.id, "user", text, undefined, { files: run.inputFiles });
-        store.addMessage(conv.id, "assistant", msg);
-      }
-      await out.apply({ type: "text", text: msg });
+        this.saveUserInput(conv.id, text, run);
+        const messageId = store.addMessage(conv.id, "assistant", msg, undefined, { replyToId: run.replyToId });
+        await out.apply({ type: "stream.finish", text: msg, messageId });
+      } else await out.apply({ type: "text", text: msg });
       return;
     }
 
@@ -449,7 +496,7 @@ export class BotRuntime {
       await out.apply({ type: "text", text: t("runtime.selectedModelUnavailable", { model }) });
       return;
     }
-    if (run.skills?.length && (kind === "image" || !agent?.available || agent.host(bot.id).engine !== "codex")) {
+    if (run.skills?.length && (kind === "image" || isAccountCliModel(model) || !agent?.available || agent.host(bot.id).engine !== "codex")) {
       await out.apply({ type: "text", text: "⚠️ 所选技能需要原生 Codex 和对话模型，请检查当前模型与执行引擎。" });
       return;
     }
@@ -462,16 +509,15 @@ export class BotRuntime {
     const seen = acceptsImages(routed) ? images : [];
     if (ev.channel === "web" && images.length && !seen.length) {
       const reply = t("runtime.imageInputUnsupported");
-      if (!run.userStored) store.addMessage(conv.id, "user", text, undefined, { files: run.inputFiles });
-      run.userStored = true;
-      store.addMessage(conv.id, "assistant", reply);
-      await out.apply({ type: "stream.finish", text: reply });
+      this.saveUserInput(conv.id, text, run);
+      const messageId = store.addMessage(conv.id, "assistant", reply, undefined, { replyToId: run.replyToId });
+      await out.apply({ type: "stream.finish", text: reply, messageId });
       this.answered(conv.id, run);
       return;
     }
 
     let note = "";
-    if (agent?.available) {
+    if (agent?.available && !isAccountCliModel(routed)) {
       const place: ChatPlace = { channel: ev.channel, kind: ev.conversation.kind === "group" ? "group" : "dm" };
       const handled = await this.handleAgent(agent, bot.id, conv.id, text, routed, place, out, seen, run);
       if (handled === true) return;
@@ -484,9 +530,11 @@ export class BotRuntime {
       if (handled === "starting") note = t("runtime.startingNote");
     }
 
-    if (!run.userStored) store.addMessage(conv.id, "user", text, undefined, { files: run.inputFiles });
-    run.userStored = true;
-    const history = store.contextWindow(conv.id, this.opts.contextMessages, this.opts.contextChars);
+    this.saveUserInput(conv.id, text, run);
+    const history = run.existingUserMessageId === undefined
+      ? store.contextWindow(conv.id, this.opts.contextMessages, this.opts.contextChars)
+      : [...store.contextWindow(conv.id, Math.max(0, this.opts.contextMessages - 1), Math.max(0, this.opts.contextChars - text.length), run.existingUserMessageId),
+        { role: "user" as const, content: text }];
     const messages: ChatMessage[] = [];
     if (bot.systemPrompt.trim()) messages.push({ role: "system", content: bot.systemPrompt });
     for (const m of history) if (m.role !== "system") messages.push({ role: m.role, content: m.content });
@@ -500,32 +548,35 @@ export class BotRuntime {
     await out.apply({ type: "stream.start" });
     let acc = "";
     let reasoningEffort: string | undefined;
+    let serviceTier: "priority" | undefined;
     const call = () =>
-      this.opts.models.streamChat({ model: routed, messages, signal, reasoningEffort }, (delta) => {
+      this.opts.models.streamChat({ model: routed, messages, signal, reasoningEffort, serviceTier }, (delta) => {
         acc += delta;
         void out.apply({ type: "stream.update", text: acc });
       });
     try {
-      reasoningEffort = await this.opts.reasoningEffort?.(routed).catch((e) => {
+      reasoningEffort = await this.opts.reasoningEffort?.(routed, conv.id).catch((e) => {
         // A capability lookup may fail, but an explicit unsupported selection must not become Auto.
-        if (e instanceof UnsupportedReasoningEffort) throw e;
+        if (e instanceof UnsupportedReasoningEffort || store.conversationEffort(conv.id, routed)) throw e;
         return undefined;
       });
+      serviceTier = await this.opts.serviceTier?.(routed, conv.id);
       const full = await call().catch(async (e: Error) => {
         // 一个字都还没出来就失败：Key 若刚被换掉，就用新 Key 再发一次
-        if (acc || signal.aborted || !(await this.keyRecovered())) throw e;
+        if (acc || signal.aborted || isAccountCliModel(routed) || !(await this.keyRecovered())) throw e;
         return call();
       });
       const finalText = full || acc || t("runtime.emptyReply");
-      store.addMessage(conv.id, "assistant", finalText);
-      await out.apply({ type: "stream.finish", text: note ? `${note}\n\n${finalText}` : finalText });
+      const messageId = store.addMessage(conv.id, "assistant", finalText, undefined, { replyToId: run.replyToId });
+      if (!signal.aborted && (full || acc).trim()) this.notifyWebResult(conv.id, messageId, "reply");
+      await out.apply({ type: "stream.finish", text: note ? `${note}\n\n${finalText}` : finalText, messageId });
     } catch (e) {
       const err = e as Error & { status?: number };
       if (signal.aborted) {
         // 停止：已生成的部分保留，末尾注明；还没出字就只说已中止
         const msg = acc ? `${acc}\n\n${t("runtime.stoppedMark")}` : stoppedText(Date.now() - run.since);
-        store.addMessage(conv.id, "assistant", msg);
-        await out.apply({ type: "stream.finish", text: msg });
+        const messageId = store.addMessage(conv.id, "assistant", msg, undefined, { replyToId: run.replyToId });
+        await out.apply({ type: "stream.finish", text: msg, messageId });
         return;
       }
       log.warn("model call failed", { model, status: err.status, message: err.message });
@@ -541,8 +592,7 @@ export class BotRuntime {
   private async handleImage(botId: string, convId: string, text: string, model: string, images: TurnImage[], ev: InboundEvent, out: ReplySession, run: Inflight): Promise<void> {
     const { store } = this.opts;
     const signal = run.abort.signal;
-    if (!run.userStored) store.addMessage(convId, "user", text, undefined, { files: run.inputFiles });
-    run.userStored = true;
+    this.saveUserInput(convId, text, run);
     await out.apply({ type: "typing", on: true });
     await out.apply({ type: "stream.start" });
     let unbind: (() => void) | undefined;
@@ -568,13 +618,14 @@ export class BotRuntime {
       const files = await this.opts.generateImage({ botId, model, prompt: text, images, signal });
       signal.throwIfAborted();
       const reply = t("runtime.imageDone", { model, count: files.length });
-      store.addMessage(convId, "assistant", reply, undefined, { files: files.map((f) => f.path) });
-      await out.apply({ type: "stream.finish", text: reply });
+      const messageId = store.addMessage(convId, "assistant", reply, undefined, { files: files.map((f) => f.path), replyToId: run.replyToId });
+      if (files.length) this.notifyWebResult(convId, messageId, "reply");
+      await out.apply({ type: "stream.finish", text: reply, messageId });
       for (const file of files) await out.apply({ type: "file", ...file });
     } catch (e) {
       const reply = signal.aborted ? stoppedText(Date.now() - run.since) : t("runtime.modelFailed", { model, error: (e as Error).message });
-      store.addMessage(convId, "assistant", reply);
-      await out.apply({ type: "stream.finish", text: reply });
+      const messageId = store.addMessage(convId, "assistant", reply, undefined, { replyToId: run.replyToId });
+      await out.apply({ type: "stream.finish", text: reply, messageId });
     } finally {
       signal.removeEventListener("abort", cancelApproval);
       unbind?.();
@@ -704,18 +755,23 @@ export class BotRuntime {
     return { toast: t("runtime.unknownAction"), ok: false };
   }
 
+  /** One notification per durable, user-visible result in an owner web conversation. */
+  private notifyWebResult(conversationId: string, messageId: number, kind: "reply" | "goal"): void {
+    if (!this.opts.onSavedCompletion) return;
+    try {
+      const conv = this.opts.store.getConversation(conversationId);
+      if (webCompletionRoute(this.opts.store, conv)) {
+        this.opts.onSavedCompletion({ id: `${kind}:${conversationId}:${messageId}`, conversationId, messageId, kind });
+      }
+    } catch {
+      log.warn("Could not queue the saved web notification");
+    }
+  }
+
   /**
    * 代理回合；返回 false 表示宿主不可用且尚无任何输出（调用方回退到纯对话），
    * "starting" 表示代理进程在等待时限内没有启动好（同样回退，启动在后台继续）。
    */
-  private savedGoal(conversationId: string, messageId: number) {
-    const conv = this.opts.store.getConversation(conversationId);
-    // A group relay's turn is not a native per-Bot console goal.
-    if (conv?.channel === "web" && conv.peerId === "console" && conv.kind === "dm") {
-      this.opts.onSavedCompletion?.({ id: `goal:${conversationId}:${messageId}`, conversationId, messageId });
-    }
-  }
-
   private async handleAgent(
     agent: AgentManager,
     botId: string,
@@ -730,6 +786,7 @@ export class BotRuntime {
     const { store } = this.opts;
     const signal = inflight.abort.signal;
     let visible = false;
+    let segmentNotice = "";
     // 活动记录：网页对话实时显示（其它渠道忽略这个操作），回合结束后随回复存下来，信息面板里能看
     const steps = new Map<string, ActivityStep>();
     const onStep = (step: ActivityStep) => {
@@ -767,10 +824,9 @@ export class BotRuntime {
       clearInterval(startup);
       log.info("message stopped before the agent took it", { bot: botId, conversationId: convId });
       const msg = stoppedText(Date.now() - inflight.since);
-      if (!inflight.userStored) store.addMessage(convId, "user", text, undefined, { files: inflight.inputFiles });
-      inflight.userStored = true;
-      store.addMessage(convId, "assistant", msg);
-      await out.apply({ type: "stream.finish", text: msg });
+      this.saveUserInput(convId, text, inflight);
+      const messageId = store.addMessage(convId, "assistant", msg, undefined, { interim: segmentNotice ? [segmentNotice] : [], replyToId: inflight.replyToId });
+      await out.apply({ type: "stream.finish", text: msg, messageId });
       this.answered(convId, inflight);
       return true;
     };
@@ -796,7 +852,18 @@ export class BotRuntime {
       }
       if (signal.aborted) return await stoppedEarly();
       const nativeOp = nativeOperation(text);
-      const first = store.getAgentSession(convId) ? text : firstInput(agent, botId, convId, text, place);
+      const codexWebChat = !nativeOp && host.engine === "codex" && place.channel === "web" && place.kind === "dm";
+      if (codexWebChat && inflight.existingUserMessageId === undefined && !images.length && !inflight.inputFiles?.length) {
+        try {
+          if (agent.useCodexSegment(botId, convId, text)) segmentNotice = t("runtime.autoNewDone");
+        } catch (e) {
+          log.warn("automatic context change deferred", { bot: botId, message: (e as Error).message.slice(0, 200) });
+        }
+        if (segmentNotice) await out.apply({ type: "interim", text: segmentNotice });
+        if (signal.aborted) return await stoppedEarly();
+      }
+      const fresh = !store.getAgentSession(convId) || !!agent.peekSeed?.(convId);
+      const first = fresh ? firstInput(agent, botId, convId, text, place, false) : text;
       // 后台任务的结果发出去之后，下一条聊天消息带上那张便条：聊天代理知道发生了什么
       const notes = takeTaskNotes(store, convId);
       const input = notes ? `${notes}\n\n${first}` : first;
@@ -817,8 +884,8 @@ export class BotRuntime {
             },
             // 代理收下了这条消息：先存用户消息（之后并进来的消息排在它后面），再让出渠道队列，后来的消息可以并入这一轮
             onStart: () => {
-              if (!inflight.userStored) store.addMessage(convId, "user", text, undefined, { files: inflight.inputFiles });
-              inflight.userStored = true;
+              this.saveUserInput(convId, text, inflight);
+              if (fresh) agent.takeSeed?.(convId);
               inflight.release?.();
             },
             ...said.observer,
@@ -839,11 +906,10 @@ export class BotRuntime {
           return runOnce();
         })
         .finally(() => clearInterval(startup));
-      if (!inflight.userStored) store.addMessage(convId, "user", text, undefined, { files: inflight.inputFiles });
-      inflight.userStored = true;
+      this.saveUserInput(convId, text, inflight);
       const reply = said.reply(r.text, t("runtime.doneNoText"));
-      const messageId = store.addMessage(convId, "assistant", reply.text, [...steps.values()], { interim: reply.interim, files: r.files });
-      if (said.goalCompleted && !signal.aborted && r.text.trim()) this.savedGoal(convId, messageId);
+      const messageId = store.addMessage(convId, "assistant", reply.text, [...steps.values()], { interim: [segmentNotice, ...reply.interim].filter(Boolean), files: r.files, replyToId: inflight.replyToId });
+      if (!signal.aborted && (r.text.trim() || r.files?.length) && (!nativeOp || said.goalCompleted)) this.notifyWebResult(convId, messageId, said.goalCompleted ? "goal" : "reply");
       await out.apply({ type: "stream.finish", text: reply.text, messageId });
       for (const f of r.files ?? []) {
         try {
@@ -853,6 +919,13 @@ export class BotRuntime {
         }
       }
       this.answered(convId, inflight);
+      if (codexWebChat && r.text.trim()) {
+        try {
+          agent.prepareCodexSegment(botId, convId, model, messageId);
+        } catch (e) {
+          log.warn("automatic context handoff deferred", { bot: botId, message: (e as Error).message.slice(0, 200) });
+        }
+      }
       return true;
     } catch (e) {
       const err = e as Error;
@@ -867,10 +940,9 @@ export class BotRuntime {
         return false;
       }
       const msg = turnFailedText(err, [...steps.values()]);
-      if (!inflight.userStored) store.addMessage(convId, "user", text, undefined, { files: inflight.inputFiles });
-      inflight.userStored = true;
+      this.saveUserInput(convId, text, inflight);
       // 出错、中止之前说过的话和交付过的文件留在历史里（文件不再发到其它渠道）
-      const messageId = store.addMessage(convId, "assistant", msg, [...steps.values()], { interim: said.received, files: said.presented });
+      const messageId = store.addMessage(convId, "assistant", msg, [...steps.values()], { interim: [segmentNotice, ...said.received].filter(Boolean), files: said.presented, replyToId: inflight.replyToId });
       await out.apply({ type: "stream.finish", text: msg, messageId });
       this.answered(convId, inflight);
       return true;
@@ -893,8 +965,9 @@ export class BotRuntime {
     });
     if (!ok) return false;
     log.info("message steered into the running turn", { bot: botId, conversationId: convId });
-    const messageId = this.opts.store.addMessage(convId, "user", text, undefined, { files: t.inputFiles });
-    t.userStored = true;
+    const messageId = this.saveUserInput(convId, text, t);
+    const parent = [...this.inflight.get(convId) ?? []].find(run => run !== t && run.userMessageId !== undefined && !run.steered);
+    if (parent) parent.replyToId = messageId;
     t.steered = true;
     t.release?.();
     await out.apply({ type: "text", text: steerAck(), ack: true, messageId });
@@ -922,7 +995,7 @@ export class BotRuntime {
     const r = (this.repliers.get(`${conv.account || botId}:${conv.channel}`) ?? this.repliers.get(`*:${conv.channel}`))?.(conv, handle, `wake:${wakeId}`);
     if (!r) log.warn("no way to reply in this conversation; the wake-up reply is only kept in its history", { bot: botId, conversationId: convId, channel: conv.channel });
     const out: ReplySession = r?.out ?? { apply: async () => undefined };
-    const fl: Inflight = { botId, since: Date.now(), abort: new AbortController(), userStored: true };
+    const fl: Inflight = { botId, since: Date.now(), abort: new AbortController() };
     const done = this.enter(convId, fl);
     // 重启标记：这一轮没做完应用就退出或崩溃了，下次启动告诉用户（说的是让命令跑起来的那条消息）
     const asked = store.listMessages(convId, 20).filter((m) => m.role === "user").at(-1)?.content;
@@ -962,7 +1035,9 @@ export class BotRuntime {
       }
       const reply = said.reply(res.text, t("runtime.jobDoneNoText"));
       const messageId = store.addMessage(convId, "assistant", reply.text, [...steps.values()], { interim: reply.interim, files: res.files });
-      if (said.goalCompleted && !fl.abort.signal.aborted && res.text.trim()) this.savedGoal(convId, messageId);
+      if (!fl.abort.signal.aborted && (res.text.trim() || res.files?.length) && (said.goalCompleted || conv.kind === "group")) {
+        this.notifyWebResult(convId, messageId, said.goalCompleted ? "goal" : "reply");
+      }
       await out.apply({ type: "stream.finish", text: reply.text, messageId });
       for (const f of res.files ?? []) {
         try {
@@ -1059,9 +1134,10 @@ export class BotRuntime {
  * 这一段之内不再变化，便于模型端前缀缓存；记忆快照在下一段才刷新（本段内用 recall 查最新），
  * 放进系统提示词的话每记一条都会让整段前缀缓存失效，而且各会话（群记忆）不一样。
  */
-export function firstInput(agent: AgentManager, botId: string, convId: string, text: string, place?: ChatPlace): string {
+export function firstInput(agent: AgentManager, botId: string, convId: string, text: string, place?: ChatPlace, takeHandoff = true): string {
   const memory = agent.settings(botId).memory.enabled ? agent.memoryPrefix(botId, convId) : undefined;
-  return segmentInput({ place, memory, handoff: agent.takeSeed(convId), text });
+  const handoff = takeHandoff ? agent.takeSeed?.(convId) : agent.peekSeed?.(convId);
+  return segmentInput({ place, memory, handoff, text });
 }
 
 /** 审批/提问 → 出站交互操作（文本渠道用 prompt；卡片渠道用 buttons）。 */
@@ -1109,7 +1185,7 @@ export function turnFailedText(err: Error, steps: ActivityStep[]): string {
     return t("runtime.stoppedLimit", { d: fmtSecs(err.ms), restart, where });
   }
   if (/runtime (closed|exited)/i.test(err.message)) return t("runtime.runtimeRestarted");
-  const proxyHint = localProxyFailureHint(err.message);
-  if (proxyHint) return `⚠️ ${proxyHint}`;
+  const hint = modelNetworkFailureHint(err.message);
+  if (hint) return `⚠️ ${hint}`;
   return t("runtime.agentFailed", { error: err.message.slice(0, 300) });
 }

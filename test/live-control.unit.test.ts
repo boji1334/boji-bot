@@ -6,7 +6,7 @@ import { AgentBridge } from "../src/agent/bridge.js";
 import { ControlChannel } from "../src/agent/control.js";
 import { ActivityLog, describeStep, promotedJob } from "../src/agent/activity.js";
 import { answerText } from "../src/agent/host.js";
-import { BotRuntime, steerAck } from "../src/core/runtime.js";
+import { BotRuntime, steerAck, type FollowupControl } from "../src/core/runtime.js";
 import { Store } from "../src/store/db.js";
 import { DEFAULT_SETTINGS } from "../src/agent/settings.js";
 import type { AgentManager } from "../src/agent/manager.js";
@@ -180,6 +180,7 @@ describe("runtime: a message sent while an agent turn runs", () => {
       turnsInProgress: turns,
       settings: () => ({ ...DEFAULT_SETTINGS, memory: { ...DEFAULT_SETTINGS.memory, enabled: false } }),
       memoryPrefix: () => "",
+      peekSeed: () => "",
       takeSeed: () => "",
       canSteer: (conv: string) => steerable && turns.has(conv),
       steer: async (_bot: string, _conv: string, m: { text: string }) => (steered.push(m.text), true),
@@ -194,15 +195,51 @@ describe("runtime: a message sent while an agent turn runs", () => {
     const models = { listModels: async () => ["m1"], streamChat: async () => "纯对话" };
     const rt = new BotRuntime({ store, models: models as any, defaultModel: () => "m1", contextMessages: 20, contextChars: 20_000, agent });
     const q = new KeyedQueue();
-    const send = (text: string) => {
+    const send = (text: string, followup?: FollowupControl) => {
       const ops: OutboundOp[] = [];
-      const done = q.run("web:b1:console", () => rt.handle(ev(text), { apply: async (op) => void ops.push(op) }));
+      const done = q.run("web:b1:console", () => rt.handle(ev(text), { apply: async (op) => void ops.push(op) }, { followup }));
       return { ops, done, texts: () => ops.filter((o): o is Extract<OutboundOp, { text: string }> => "text" in o).map((o) => o.text) };
     };
     const history = () => store.listMessages("b1:web:console").map((m) => [m.role, m.content]);
     return { rt, send, steered, finishers, runs: () => runs, history };
   }
   const reply = { text: "一起回答", sessionId: "S", files: [], usage: { tokens: 1, window: 10, maxTokens: 1 } };
+
+  it("keeps FIFO while two promotion requests steer the selected draft once", async () => {
+    const s = setup(true);
+    const first = s.send("first");
+    await until(() => s.finishers.length === 1);
+    const selected: FollowupControl = { mode: "queue" };
+    const second = s.send("second", { mode: "queue" });
+    const third = s.send("third", selected);
+    await until(() => !!selected.promote);
+    expect(s.runs()).toBe(1);
+    expect(s.steered).toEqual([]);
+    expect(await Promise.all([selected.promote!(), selected.promote!()])).toEqual([true, true]);
+    expect(s.steered).toEqual(["third"]);
+    s.finishers[0](reply);
+    await until(() => s.finishers.length === 2);
+    s.finishers[1]({ ...reply, text: "second answer" });
+    await Promise.all([first.done, second.done, third.done]);
+    expect(s.runs()).toBe(2);
+    expect(s.history().map(row => row[1])).toEqual(["first", "third", reply.text, "second", "second answer"]);
+  });
+
+  it.each([true, false])("honors explicit steering when engine support is %s", async (supported) => {
+    const s = setup(supported);
+    const first = s.send("first");
+    await until(() => s.finishers.length === 1);
+    const input: FollowupControl = { mode: "steer" };
+    const second = s.send("second", input);
+    await until(() => supported ? s.steered.length === 1 : !!input.promote);
+    s.finishers[0](reply);
+    if (!supported) {
+      await until(() => s.finishers.length === 2);
+      s.finishers[1](reply);
+    }
+    await Promise.all([first.done, second.done]);
+    expect(s.runs()).toBe(supported ? 1 : 2);
+  });
 
   it("is steered into it: the channel queue gives way once the agent took the first, one reply, history in order", async () => {
     const s = setup(true);
@@ -283,6 +320,7 @@ describe("runtime: restart markers and wake-up replies", () => {
       turnsInProgress: turns,
       settings: () => ({ ...DEFAULT_SETTINGS, memory: { ...DEFAULT_SETTINGS.memory, enabled: false } }),
       memoryPrefix: () => "",
+      peekSeed: () => "",
       takeSeed: () => "",
       canSteer: (conv: string) => turns.has(conv),
       steer: async () => true,

@@ -38,6 +38,7 @@ export default {
   "needsApproval": "승인 필요: {what}",
   "permReadOnly": "읽기 전용",
   "permWorkspace": "작업 공간 쓰기 가능",
+  "permFull": "전체 접근",
   "whyAppOff": "컴퓨터가 꺼져 있었음",
   "whyBusy": "실행 가능한 자리가 없음",
   "whyOverlap": "이전 실행이 아직 진행 중",

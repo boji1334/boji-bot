@@ -23,7 +23,7 @@ const cx = (...a) => a.filter(Boolean).join(" ");
  * 图标。size = "xs" 12 | "sm" 14 | "md" 16 | "lg" 20 | "xl" 24；不传时由上下文的 CSS 决定（缺省 md）。
  * strong：实心面上的图标（发送钮、完成圆点）用粗一档的线。线宽按显示像素算，换尺寸不会变粗。
  */
-export function Icon({ name, size, strong, class: cls }) {
+export function Icon({ name, size, strong = false, class: cls = "" }) {
   const px = typeof size === "number" ? size : IC_PX[size] ?? IC_PX.md;
   return html`<svg class=${cx("ic", size && `ic-${size}`, strong && "ic-strong", cls)} width=${px} height=${px} viewBox="0 0 24 24" fill="none"
     stroke="currentColor" stroke-width=${strong ? 2 : 1.5} stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" data-icon=${name}
@@ -141,11 +141,11 @@ export function stepKey(key, value, count, anchor, fallback = 0) {
  * count 档的滑块（role=slider）。value = 当前档，-1 = 不在任何一档上（没有圆钮和填充，见 stepKey）。
  * 拖动时只预览，松手才 onChange；点轨道直接跳到那一档；键盘见 stepKey。valueText 是读屏读的当前值。
  */
-export function Stops({ count, value, onChange, onPreview, label, valueText, describedBy, anchor, fallback = 0, autoFocus, sparkles, class: cls }) {
+export function Stops({ count, value, onChange, onPreview, label, valueText, describedBy, anchor, fallback = 0, autoFocus, sparkles, smooth = false, disabled = false, class: cls }) {
   const ref = useRef(null);
   const pointer = useRef(null);
   const keyValue = useRef(value);
-  useLayoutEffect(() => { keyValue.current = value; }, [value]);
+  useLayoutEffect(() => { keyValue.current = value; }, [value, disabled]);
   const [drag, setDrag] = useState(null);
   const shown = drag ?? value;
   const last = Math.max(1, count - 1);
@@ -154,7 +154,10 @@ export function Stops({ count, value, onChange, onPreview, label, valueText, des
   const at = (e) => {
     const r = ref.current.getBoundingClientRect();
     const x = (e.clientX - r.left - r.height / 2) / Math.max(1, r.width - r.height);
-    return Math.max(0, Math.min(count - 1, Math.round(x * last)));
+    const position = Math.max(0, Math.min(1, x));
+    // Keep the thumb under the pointer between discrete stops without re-rendering the list.
+    if (smooth) ref.current.style.setProperty("--drag-at", String(position));
+    return Math.min(count - 1, Math.round(position * last));
   };
   const preview = (i) => { setDrag(i); onPreview?.(i); };
   const cancel = (e) => {
@@ -168,20 +171,21 @@ export function Stops({ count, value, onChange, onPreview, label, valueText, des
     pointer.current = null;
     preview(null);
     ref.current.releasePointerCapture?.(e.pointerId);
-    if (v !== value) onChange(v);
+    if (!disabled && v !== value) onChange(v);
   };
   const onKeyDown = (e) => {
+    if (disabled || pointer.current) return;
     const prev = keyValue.current;
     const v = stepKey(e.key, prev, count, anchor, fallback);
     if (v === undefined) return;
     e.preventDefault();
     if (v !== prev) { keyValue.current = v; onChange(v); }
   };
-  return html`<div class=${cx("stops", shown < 0 && "custom", drag !== null && "dragging", cls)} ref=${ref} role="slider" tabindex="0" data-autofocus=${autoFocus ? "" : undefined}
+  return html`<div class=${cx("stops", shown < 0 && "custom", drag !== null && "dragging", cls)} ref=${ref} role="slider" tabindex=${disabled ? -1 : 0} aria-disabled=${disabled || undefined} data-autofocus=${autoFocus ? "" : undefined}
       aria-label=${label} aria-valuemin="0" aria-valuemax=${count - 1} aria-valuenow=${shown >= 0 ? shown : undefined} aria-valuetext=${text} aria-describedby=${describedBy}
-      style=${{ "--stops-at": String(shown >= 0 ? shown / last : 0) }}
+      style=${{ "--stops-at": smooth && drag !== null ? "var(--drag-at, 0)" : String(shown >= 0 ? shown / last : 0) }}
       onKeyDown=${onKeyDown} onPointerDown=${(e) => {
-        if (e.button !== 0 || e.isPrimary === false || pointer.current) return;
+        if (disabled || e.button !== 0 || e.isPrimary === false || pointer.current) return;
         e.preventDefault();
         ref.current.focus({ preventScroll: true });
         pointer.current = { id: e.pointerId };
@@ -392,7 +396,7 @@ export function Portal({ children }) {
   return null;
 }
 
-export function Popover({ anchor, onClose, class: cls = "", width = 280, prefer, align, maxHeight, children, label, keepFocus }) {
+export function Popover({ anchor, onClose, class: cls = "", width = 280, prefer, align, maxHeight = undefined, children = null, label, keepFocus = false }) {
   const ref = useRef(null);
   const anchorRef = useRef(anchor && anchor.nodeType ? anchor : null);
   anchorRef.current = anchor && anchor.nodeType ? anchor : null;
@@ -405,7 +409,7 @@ export function Popover({ anchor, onClose, class: cls = "", width = 280, prefer,
       const target = ref.current?.querySelector("[data-autofocus]") || ref.current?.querySelector("input, [role=option], [role=menuitem], button");
       target?.focus?.();
     });
-    return () => prev?.focus?.({ preventScroll: true });
+    return () => { if (prev instanceof HTMLElement) prev.focus({ preventScroll: true }); };
   }, []);
   if (!pos) return null;
   const style = { left: pos.left + "px", width: width + "px", maxWidth: "calc(100vw - 2 * var(--pane-gap, 8px))", maxHeight: pos.max + "px", ...(pos.bottom !== undefined ? { bottom: pos.bottom + "px" } : { top: pos.top + "px" }) };
@@ -477,11 +481,12 @@ export function CopyButton({ text, label }) {
   const [done, setDone] = useState(false);
   const name = label || t("common.copy");
   const copy = async () => {
+    const value = typeof text === "function" ? text() : text;
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(value);
     } catch {
       const ta = document.createElement("textarea");
-      ta.value = text;
+      ta.value = value;
       document.body.appendChild(ta);
       ta.select();
       document.execCommand("copy");
@@ -540,7 +545,7 @@ export function Sheet({ title, onClose, children, wide, label, leaving, closable
     document.addEventListener("keydown", key, true);
     return () => {
       document.removeEventListener("keydown", key, true);
-      prev?.focus?.({ preventScroll: true });
+      if (prev instanceof HTMLElement) prev.focus({ preventScroll: true });
     };
   }, []);
   return html`<div class=${cx("scrim", leaving && "leaving")} onPointerDown=${(e) => !sticky && e.target === e.currentTarget && onClose()}>

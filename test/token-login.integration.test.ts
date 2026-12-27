@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -28,7 +28,12 @@ describe("browser token login on the real web server", () => {
       AMB_MAGPIE_BASE_URL: llm.url + "/v1", AMB_MAGPIE_API_KEY: "fixture-gateway",
       AMB_WEIXIN_API_BASE: ilink.url, AMB_WEIXIN_CDN_BASE: ilink.cdnBase,
     } }), { feishuTransport: () => new FakeFeishu(), printQrToTerminal: false });
-    await app.start();
+    vi.stubEnv("AMB_GPU_MONITOR", "1");
+    try {
+      await app.start();
+    } finally {
+      vi.unstubAllEnvs();
+    }
     base = app.web!.url.replace(/\/$/, "");
   });
   afterAll(async () => {
@@ -116,6 +121,16 @@ describe("browser token login on the real web server", () => {
     const status = await fetch(base + "/amb/api/status", { headers: { cookie } });
     expect(status.status).toBe(200);
     await status.text();
+  });
+  it("requires the same login for the read-only GPU monitor and reports missing configuration", async () => {
+    const endpoint = base + "/amb/api/gpu/status";
+    expect((await fetch(endpoint)).status).toBe(401);
+    const headers = { "x-amb-token": TOKEN, "content-type": "application/json" };
+    const status = await fetch(endpoint, { headers });
+    expect(status.status).toBe(200);
+    expect(status.headers.get("cache-control")).toBe("no-store");
+    expect(await status.json()).toMatchObject({ state: "unconfigured", snapshot: null, history: [] });
+    expect((await fetch(endpoint, { headers, method: "POST", body: "{}" })).status).toBe(405);
   });
   it("limits repeated failed login attempts", async () => {
     const valid = await login();

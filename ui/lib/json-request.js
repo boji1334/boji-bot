@@ -3,11 +3,24 @@ export class RequestTimeoutError extends Error {
   constructor() { super("Request timed out"); this.name = "RequestTimeoutError"; }
 }
 
-/** Retry a read once after a transient failure. Writes are never replayed. */
+export const connectionRetryDelays = [350, 700, 1400, 2800, 5000];
+const retryableStatus = status => [408, 502, 503, 504].includes(status);
+export const isTransientConnectionError = error => retryableStatus(error?.status) ||
+  error?.name === "TypeError" || error?.name === "RequestTimeoutError" || error?.data?.code === "REQUEST_TIMEOUT";
+
+export function waitForRetry(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(signal.reason); return; }
+    const cancel = () => { clearTimeout(timer); reject(signal.reason); };
+    const timer = setTimeout(() => { signal?.removeEventListener("abort", cancel); resolve(undefined); }, ms);
+    signal?.addEventListener("abort", cancel, {once: true});
+  });
+}
+
+/** Retry transient reads. Writes are never replayed here. */
 export async function requestJson(url, options = {}, config = {}) {
   const timeoutMs = config.timeoutMs ?? 30_000;
-  const retryDelayMs = config.retryDelayMs ?? 200;
-  const retries = /^(GET|HEAD)$/i.test(options.method || "GET") ? 1 : 0;
+  const delays = /^(GET|HEAD)$/i.test(options.method || "GET") ? config.retryDelays ?? connectionRetryDelays : [];
   const outer = options.signal;
   for (let attempt = 0; ; attempt++) {
     if (outer?.aborted) throw outer.reason ?? new DOMException("Aborted", "AbortError");
@@ -23,23 +36,17 @@ export async function requestJson(url, options = {}, config = {}) {
         if (controller.signal.aborted) throw error;
         return {};
       });
-      retry = attempt < retries && [502, 503, 504].includes(response.status);
+      retry = attempt < delays.length && retryableStatus(response.status);
       if (!retry) return { response, data };
     } catch (error) {
       if (outer?.aborted) throw outer.reason ?? error;
       const failure = timedOut ? new RequestTimeoutError() : error;
-      retry = attempt < retries && (timedOut || error.name === "TypeError");
+      retry = attempt < delays.length && isTransientConnectionError(failure);
       if (!retry) throw failure;
     } finally {
       clearTimeout(timer);
       outer?.removeEventListener("abort", abort);
     }
-    // The small delay is also cancellable (including user cancellation between attempts).
-    await new Promise((resolve, reject) => {
-      if (outer?.aborted) { reject(outer.reason ?? new DOMException("Aborted", "AbortError")); return; }
-      const cancel = () => { clearTimeout(delay); reject(outer.reason ?? new DOMException("Aborted", "AbortError")); };
-      const delay = setTimeout(() => { outer?.removeEventListener("abort", cancel); resolve(); }, retryDelayMs);
-      outer?.addEventListener("abort", cancel, { once: true });
-    });
+    await waitForRetry(delays[attempt], outer);
   }
 }

@@ -16,7 +16,7 @@ function fixture({ turnId = 'original', idleMs = 45_000 }: { turnId?: string; id
     });
   });
   const handlers = { connection: (s: any) => connections.push(s), done: vi.fn(), error: vi.fn(), snapshot: vi.fn() };
-  const run = () => followChatEvents({ start, resume, read, handlers, signal: ac.signal, turnId, idleMs, window: win, document: doc });
+  const run = (waitForWake = false) => followChatEvents({ start, resume, read, handlers, signal: ac.signal, turnId, idleMs, window: win, document: doc, waitForWake });
   return { ac, win, doc, start, resume, read, events, connections, handlers, run };
 }
 describe('recovering live chat without replaying work', () => {
@@ -59,16 +59,22 @@ describe('recovering live chat without replaying work', () => {
     const result = f.run(); await vi.advanceTimersByTimeAsync(1000);
     expect(f.resume).toHaveBeenCalledTimes(1); f.events[0].handlers.done({}); await result;
   });
-  it('keeps observing with capped backoff after five quick failures', async () => {
+  it('stops automatic retries at five and resumes the same turn when the page returns', async () => {
     vi.useFakeTimers(); const f = fixture(); f.read.mockRejectedValue(new TypeError('offline'));
-    const result = f.run(); await vi.advanceTimersByTimeAsync(60_001);
-    expect(f.connections.filter(s => s.state === 'retrying').map(s => s.delayMs)).toEqual([1000,2000,4000,8000,15000,30000,30000]);
+    const result = f.run(true); await vi.advanceTimersByTimeAsync(60_001);
+    expect(f.connections.filter(s => s.state === 'retrying').map(s => s.attempt)).toEqual([1,2,3,4,5]);
+    expect(f.connections.at(-1)).toMatchObject({ state: 'disconnected' });
+    expect(f.resume).toHaveBeenCalledTimes(5);
+    f.read.mockImplementationOnce(async (_req, h) => h.done({}));
+    f.win.dispatchEvent(new Event('online')); await result;
+    expect(f.resume).toHaveBeenCalledTimes(6);
     expect(f.start).toHaveBeenCalledTimes(1); f.ac.abort(); await result; expect(vi.getTimerCount()).toBe(0);
   });
   it.each(['online', 'visibilitychange'])('resynchronizes immediately on %s, and removes listeners after exit', async event => {
     vi.useFakeTimers(); const f = fixture(), result = f.run();
     (event === 'online' ? f.win : f.doc).dispatchEvent(new Event(event));
     await vi.advanceTimersByTimeAsync(0); expect(f.resume).toHaveBeenCalledTimes(1);
+    expect(f.connections).toEqual([]);
     f.events.at(-1).handlers.done({}); await result;
     f.win.dispatchEvent(new Event('online')); f.doc.dispatchEvent(new Event('visibilitychange'));
     await vi.advanceTimersByTimeAsync(0); expect(f.resume).toHaveBeenCalledTimes(1); expect(vi.getTimerCount()).toBe(0);

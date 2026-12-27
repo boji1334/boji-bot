@@ -2,6 +2,8 @@
 
 [简体中文](./privacy.md) | [English](./privacy_en.md) | 日本語 | [한국어](./privacy_ko.md) | [Русский](./privacy_ru.md)
 
+> 以下は上流の AnyModelBot の説明です。Boji Bot のソース版では既定の保存先は `~/.local/share/boji-bot`、Compose 版では `./data` です。カスタム API、CLI、音声入力、GPU、通知については [Boji Bot のデータ処理](privacy_en.md) をご覧ください。
+
 **要点：** 会話、記憶、ファイル、キーは端末に保存します。モデルへ送る内容は選択した提供元に届きます。公式 API キーの場合は直接、それ以外は Modelflare を経由します。データに一切のリスクがないとは主張しません。モデルに送るものは端末の外に出ます。
 
 保存するデータと場所、外部への送信、削除方法を説明します。お問い合わせは [support@anymodel.bot](mailto:support@anymodel.bot) へ。

@@ -45,12 +45,14 @@ describe('compact and faithful execution records',()=>{
      }
    }
  });
- it('groups hundreds of repeated commands without losing any operation',()=>{
+ it('keeps hundreds of command rows in execution order',()=>{
    const steps=Array.from({length:523},(_,i)=>tool(String(i))),before=JSON.stringify(steps),groups=activityGroups(steps);
-   expect(groups).toHaveLength(1);expect(groups[0].steps).toHaveLength(523);expect(groups[0].kind).toBe('command');expect(JSON.stringify(steps)).toBe(before);
+   expect(groups.map((g:any)=>g.id)).toEqual(steps.map(step=>step.id));
+   expect(groups.every((g:any)=>g.kind==='command'&&g.steps.length===1)).toBe(true);
+   expect(JSON.stringify(steps)).toBe(before);
  });
  it('keeps failures and running tools separate from successful batches',()=>{
-   const groups=activityGroups([tool('a'),tool('b'),tool('c','bash','error'),tool('d'),tool('e','bash','running')]);
+   const groups=activityGroups([tool('a','apply_patch'),tool('b','apply_patch'),tool('c','bash','error'),tool('d'),tool('e','bash','running')]);
    expect(groups.map((g:any)=>[g.status,g.steps.length])).toEqual([['ok',2],['error',1],['ok',1],['running',1]]);
  });
  it('previews only the failed operation output without changing the original record',()=>{

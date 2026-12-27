@@ -1,0 +1,118 @@
+/* Workspace surfaces, reading scale and interaction details. */
+:root, :root[data-theme="light"] {
+  --desk-canvas: #fafbfc;
+  --desk-sidebar: #eef1f4;
+  --desk-top: #f4f6f8;
+  --desk-input: #ffffff;
+  --desk-selected: #dce9e7;
+  --desk-rule: #d9dfe5;
+  --desk-ink: #202833;
+  --desk-muted: #566470;
+  --desk-signal: #216854;
+  --desk-user: #e9eef3;
+  --desk-hover: #e3e9ef;
+  --desk-effort: #7540bc;
+  --desk-recording: #b52536;
+}
+
+:root[data-theme="dark"] {
+  --desk-canvas: #16181c;
+  --desk-sidebar: #202328;
+  --desk-top: #1c1f24;
+  --desk-input: #21252b;
+  --desk-selected: #2b3a3c;
+  --desk-rule: #333941;
+  --desk-ink: #e5e9ef;
+  --desk-muted: #a6b0bd;
+  --desk-signal: #8acdb7;
+  --desk-user: #262c34;
+  --desk-hover: #2b3038;
+  --desk-effort: #bd91ff;
+  --desk-recording: #ff818b;
+}
+
+:root {
+  --space-4-5: 18px;
+  --space-5-5: 22px;
+  --space-6-5: 26px;
+  --space-7: 28px;
+  --space-7-5: 30px;
+  --space-9: 36px;
+  --space-11: 44px;
+  --mobile-tabs-height: 39px;
+  --mobile-avatar-gutter: 38px;
+  --mobile-status-height: 33px;
+  --reply-gutter: 82px;
+  --settings-frame: 1024px;
+  --settings-sidebar: 224px;
+  --settings-offset: calc(var(--settings-sidebar) + var(--space-6));
+  --r-panel: 16px;
+  --z-overlay: 2;
+  --z-sticky: 3;
+  --z-controls: 10;
+  --fs-mini: calc(10px * var(--fs-scale));
+  --fs-reading: calc(16px * var(--fs-scale));
+  --fs-section: calc(17px * var(--fs-scale));
+  --fs-stat: calc(36px * var(--fs-scale));
+  --dur-breathe: 1.8s;
+  --dur-attention: 2.8s;
+  --dur-bot-blink: 4.8s;
+  --dur-greet: 700ms;
+  --dur-bounce: 550ms;
+  --dur-monitor-stagger: 25ms;
+  --dur-office-sync: 3.5s;
+  --dur-quick-flow: 1.55s;
+  --dur-sparkle: 3.4s;
+  --notify-bg: #f6f6f7;
+  --notify-fg: #191b1e;
+  --notify-sub: #585e65;
+  --notify-accent: #1a6552;
+  --notify-bg-dark: #121315;
+  --notify-card-dark: #1d2023;
+  --notify-fg-dark: #f0f0f1;
+  --notify-sub-dark: #b4b8bd;
+  --notify-accent-dark: #2e7560;
+
+  --art-outline: #00000024;
+  --office-scene: #eceef0;
+  --office-tag-edge: #d7dce0;
+  --office-tag: #fffffff2;
+  --office-tag-ink: #25323e;
+  --office-tag-shadow: #32445510;
+  --office-idle: #82909c;
+  --office-running: #359b76;
+  --office-pending: #b9893c;
+  --office-focus: #5a899d;
+  --office-selection: #5a899d30;
+  --office-count: #a27323;
+  --office-caption: #657381;
+  --office-divider: #d7dce080;
+  --office-floor-shadow: #141e1b12;
+  --office-floor-active: #286653;
+  --office-gold: #b79752;
+  --office-owner-edge: #ac8847;
+  --office-night-scene: #222830;
+  --office-night-caption: #a3afba;
+  --office-night-divider: #46515c60;
+  --office-night-tag: #2b3540ef;
+  --office-night-ink: #e3e9ed;
+  --office-night-edge: #4e5c69;
+  --update-outline: #51bc9533;
+  --gpu-account: #448ff5;
+  --desk-shadow: #0000000b;
+  --recording-fill: #cf3646;
+  --control-shadow: #0003;
+  --control-stroke: #0001;
+  --effort-fast: #7863df;
+  --popover-shade: #0002;
+  --effort-tick: #ffffff66;
+  --effort-light: #d89bff;
+  --effort-violet: #9462ed;
+  --effort-blue: #3454c8;
+  --effort-gloss: #ffffff20;
+  --effort-shadow: #1112;
+  --effort-custom: #f1eef7;
+  --effort-glow: #ffffff60;
+  --effort-sweep: #fff4;
+  --effort-drag: #ffffff12;
+}

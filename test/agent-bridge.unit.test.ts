@@ -30,6 +30,21 @@ function post(b: AgentBridge, path: string, body: unknown) {
 
 const within = <T>(p: Promise<T>, ms: number) => Promise.race([p, new Promise<"timeout">((r) => setTimeout(() => r("timeout"), ms))]);
 
+it("publishes the same bound port to all simultaneous worker starts", async () => {
+  bridge = new AgentBridge({
+    upstream: () => ({ baseUrl: "", apiKey: "" }),
+    ask: async () => ({ id: "" }),
+    wait: async () => ({}),
+    cancel: async () => undefined,
+  });
+  const ports = await Promise.all(Array.from({ length: 6 }, async () => {
+    await bridge!.start();
+    return bridge!.port;
+  }));
+  expect(ports[0]).toBeGreaterThan(0);
+  expect(new Set(ports)).toEqual(new Set([ports[0]]));
+});
+
 describe("bridge /dsh/media", () => {
   it("answers with headers at once and keeps the connection alive until a long generation finishes", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });

@@ -22,4 +22,48 @@ describe("native API admission",()=>{
  it("passes opaque MCP pagination without accepting arbitrary RPC",async()=>{expect((await req("native",{action:"mcp",cursor:"opaque",signature:sig()})).status).toBe(200);expect(nativeControl).toHaveBeenLastCalledWith(expect.any(String),"gpt-5-fixture","mcp","opaque");});
  it("rejects non-native engines explicitly",async()=>{host.engine="dsh";try{expect((await req("native",{action:"mode",mode:"plan",signature:sig()})).status).toBe(409);expect((await req("goal",{action:"set",objective:"x",signature:sig()},"PUT")).status).toBe(409);}finally{host.engine="codex";}});
  it("keeps GET goal read-only and validates explicit mutations",async()=>{expect((await req("goal")).status).toBe(200);expect(goal).toHaveBeenLastCalledWith(expect.any(String),"gpt-5-fixture");const n=goal.mock.calls.length;expect((await req("goal",{action:"set",objective:"x",signature:"wrong"},"PUT")).status).toBe(409);expect((await req("goal",{action:"set",objective:"x",tokenBudget:-1,signature:sig()},"PUT")).status).toBe(400);expect(goal.mock.calls.length).toBe(n);expect((await req("goal",{action:"set",objective:"x",signature:sig()},"PUT")).status).toBe(200);expect(goal).toHaveBeenLastCalledWith(expect.any(String),"gpt-5-fixture",{action:"set",objective:"x"});});
+
+ it("shows and saves the automatic /new notice on the web chat that receives the handoff", async () => {
+   const conv = app.store.ensureConversation("default", "web", "console").id;
+   const manager = app.agent as any;
+   const complete = vi.spyOn(manager.o, "complete").mockResolvedValue('{"action":"switch","handoff":"已交付第一阶段的数据表。"}');
+   const available = vi.spyOn(app.agent, "available", "get").mockReturnValue(true);
+   const previous = host.nativeStatus;
+   host.state = "running";
+   host.nativeStatus = () => ({
+     threadId: "thread-original", sessionId: "session-original", mode: "default", running: false,
+     tokenUsage: { modelContextWindow: 475_000, last: { totalTokens: 304_000 } },
+   });
+   manager.hosts.set("default", host);
+   app.store.setAgentSession(conv, "default", "session-original");
+   const run = vi.spyOn(app.agent, "runTurn").mockImplementation(async (_id, input) => {
+     if (!app.store.getAgentSession(conv)) app.store.setAgentSession(conv, "default", "session-fresh");
+     input.observer?.onStart?.();
+     return { sessionId: app.store.getAgentSession(conv)!, text: "已交付。", files: [], usage: { tokens: 304_000, window: 475_000, maxTokens: 32_000 } };
+   });
+   try {
+     expect((await req("chat", { text: "交付统计表" })).status).toBe(200);
+     await vi.waitFor(() => expect(manager.codexSegments.get(conv)?.handoff).toContain("第一阶段"));
+     const next = await fetch(origin+"/amb/api/bots/default/chat/stream", {
+       method: "POST", headers: { "x-amb-token": "native-test", "content-type": "application/json", "x-amb-lang": "zh-CN" },
+       body: JSON.stringify({ text: "整理会议纪要" }),
+     });
+     expect(next.status).toBe(200);
+     const wire = await next.text();
+     expect(wire).toContain('event: interim\ndata: {"text":"已自动开启新上下文（/new）');
+     expect(run.mock.calls[1][1].text).toContain("已交付第一阶段的数据表。");
+     const history = await req("chat");
+     expect(history.data.messages.at(-1).interim).toEqual([expect.stringContaining("已自动开启新上下文（/new）")]);
+     expect(app.store.listSegments(conv)).toMatchObject([{ reason: "automatic", sessionId: "session-original" }]);
+     expect(app.store.getAgentSession(conv)).toBe("session-fresh");
+     expect(app.agent.peekSeed(conv)).toBe("");
+   } finally {
+     manager.hosts.delete("default");
+     host.nativeStatus = previous;
+     delete host.state;
+     run.mockRestore();
+     complete.mockRestore();
+     available.mockRestore();
+   }
+ });
 });

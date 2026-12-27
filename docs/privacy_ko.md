@@ -2,6 +2,8 @@
 
 [简体中文](./privacy.md) | [English](./privacy_en.md) | [日本語](./privacy_ja.md) | 한국어 | [Русский](./privacy_ru.md)
 
+> 아래 내용은 원본 AnyModelBot 기준입니다. Boji Bot 소스 실행기의 기본 데이터 경로는 `~/.local/share/boji-bot`이며 Compose는 `./data`를 사용합니다. 사용자 지정 API, CLI, 음성 입력, GPU 및 알림은 [Boji Bot 데이터 처리](privacy_en.md)를 참고하세요.
+
 **핵심:** 대화, 기억, 파일, 키는 내 기기에 저장됩니다. 모델에 보내는 내용은 선택한 모델 제공업체로 전달됩니다. 공식 API 키는 직접, 그 외에는 Modelflare를 거칩니다. 데이터에 위험이 전혀 없다고 주장하지 않습니다. 모델에 전송한 정보는 기기를 벗어납니다.
 
 이 문서는 AnyModelBot이 무엇을 어디에 저장하고, 무엇이 기기 외부로 나가며, 어떻게 삭제하는지 설명합니다. 문의: [support@anymodel.bot](mailto:support@anymodel.bot).

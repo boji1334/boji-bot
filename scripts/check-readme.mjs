@@ -21,6 +21,8 @@ const LINKED_DOCS = [
   ...Object.values(READMES),
   "docs/DEPLOY.md",
   "docs/MODELS.md",
+  "docs/ARCHITECTURE.md",
+  "docs/RESEARCH.md",
   "docs/VALIDATION.md",
   "deploy/server/README.md",
   "docs/privacy.md",

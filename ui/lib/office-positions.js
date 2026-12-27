@@ -1,6 +1,6 @@
 // Visual-only browser checkpoints. Runtime state always comes from the server.
 export const OFFICE_POSITION_KEY = "boji:office-positions:v1";
-export const OFFICE_LAYOUT_ID = "chinese-studio-v5-billiards";
+export const OFFICE_LAYOUT_ID = "chinese-studio-v6-two-levels";
 const modes = new Set(["idle", "work", "ask", "sleep", "attention", "stuck"]);
 const pair = v => Array.isArray(v) && v.length === 2 && v.every(n => Number.isInteger(n) && n >= 0 && n < 128);
 export function decodeOfficePositions(raw, now = Date.now()) {

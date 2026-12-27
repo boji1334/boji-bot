@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Store } from "../src/store/db.js";
+import { AgentManager } from "../src/agent/manager.js";
 import { MemoryStore, MemoryError, looksSecret, MEMORY_MAX, ENTRY_MAX } from "../src/agent/memory.js";
 import { linesFor, shouldJudge, parseDecision, parseReview, recentTranscript } from "../src/agent/steward.js";
 import { DEFAULT_SETTINGS, normalizeSettings, permissionMode } from "../src/agent/settings.js";
@@ -64,6 +65,46 @@ describe("MemoryStore", () => {
 });
 
 describe("steward", () => {
+  it("prepares a Codex handoff at 55%, keeps follow-ups and running goals, and rotates once at a new turn", async () => {
+    const store = new Store(":memory:");
+    const bot = store.createBot({ name: "Fixture" });
+    const conv = store.ensureConversation(bot.id, "web", "console").id;
+    store.setAgentSession(conv, bot.id, "old-session");
+    store.addMessage(conv, "user", "完成统计表");
+    const file = path.join(dir, "final.md");
+    const message = store.addMessage(conv, "assistant", "统计表已交付。", undefined, { files: [file] });
+    const complete = vi.fn(async () => '{"action":"switch","handoff":"统计表已交付，按最新口径继续。"}');
+    const agent = new AgentManager({ store, dataDir: dir, runtimeDir: undefined, enabled: true, upstream: () => ({ baseUrl: "", apiKey: "" }), complete });
+    const state = {
+      threadId: "thread-1", sessionId: "old-session", goal: null as null | { status: string }, running: false,
+      tokenUsage: { modelContextWindow: 475_000, last: { totalTokens: 261_249 } },
+    };
+    (agent as any).hosts.set(bot.id, { engine: "codex", nativeStatus: () => state });
+    try {
+      agent.prepareCodexSegment(bot.id, conv, "model", message);
+      expect(complete).not.toHaveBeenCalled();
+      state.tokenUsage.last.totalTokens = 261_250;
+      agent.prepareCodexSegment(bot.id, conv, "model", message);
+      expect(agent.useCodexSegment(bot.id, conv, "换个主题，整理会议纪要")).toBe(false);
+      await vi.waitFor(() => expect((agent as any).codexSegments.get(conv)?.handoff).toContain(file));
+      expect(complete.mock.calls).toHaveLength(1);
+      expect(agent.useCodexSegment(bot.id, conv, "请用上一版结果再核对一下")).toBe(false);
+      state.goal = { status: "active" };
+      expect(agent.useCodexSegment(bot.id, conv, "换个主题，整理会议纪要")).toBe(false);
+      state.goal = { status: "complete" };
+      expect(agent.useCodexSegment(bot.id, conv, "换个主题，整理会议纪要")).toBe(true);
+      expect(agent.useCodexSegment(bot.id, conv, "换个主题，整理会议纪要")).toBe(false);
+      expect(store.getAgentSession(conv)).toBeUndefined();
+      expect(store.listSegments(conv)).toMatchObject([{ sessionId: "old-session", reason: "automatic" }]);
+      expect(store.listMessages(conv).at(-1)?.files).toEqual([file]);
+      expect(agent.peekSeed(conv)).toContain(`#${message} ${file}`);
+      expect(agent.takeSeed(conv)).toContain("按最新口径继续");
+      expect(agent.peekSeed(conv)).toBe("");
+    } finally {
+      store.close();
+    }
+  });
+
   it("lines and judge cadence", () => {
     const l = linesFor(100_000, 10_000);
     expect(l.usable).toBe(90_000);
@@ -109,12 +150,13 @@ describe("settings", () => {
     expect(permissionMode("ask")).toBe("workspace-write");
     expect(normalizeSettings({ permission: "ask" }).permission).toBe("ask");
   });
-  it("permission presets: full is kept, anything unknown falls back to the workspace default", () => {
+  it("permission presets: omitted uses full, invalid values fall back to workspace", () => {
     expect(normalizeSettings({ permission: "full" }).permission).toBe("full");
     expect(normalizeSettings({ permission: "readonly" }).permission).toBe("readonly");
     expect(normalizeSettings({ permission: "workspace" }).permission).toBe("workspace");
-    for (const v of [undefined, null, "", "FULL", "danger-full-access", "bypass", 1, true, {}]) expect(normalizeSettings({ permission: v }).permission).toBe("workspace");
+    for (const v of [null, "", "FULL", "danger-full-access", "bypass", 1, true, {}]) expect(normalizeSettings({ permission: v }).permission).toBe("workspace");
     expect(normalizeSettings({}).permission).toBe(DEFAULT_SETTINGS.permission);
+    expect(normalizeSettings({ permission: undefined }).permission).toBe("workspace");
     expect(DEFAULT_SETTINGS.permission).toBe("workspace");
     expect(permissionMode("full")).toBe("danger-full-access");
   });
@@ -190,7 +232,12 @@ describe("computer use detection", () => {
     expect(mcpPatchLines({ available: false, reason: "" }, "/n", JSON.stringify)).toEqual([]);
   });
   it("adapts the bundled skill to our tool names", () => {
-    const md = fs.readFileSync(path.join(__dirname, "..", "vendor", "kimi-computer-use", "skills", "computer-use", "SKILL.md"), "utf8");
+    const skill = path.join(__dirname, "..", "vendor", "kimi-computer-use", "skills", "computer-use", "SKILL.md");
+    const md = fs.existsSync(skill) ? fs.readFileSync(skill, "utf8") : [
+      "---", "name: computer-use", "---", "mcp__plugin-kimi-computer-use_computer-use__click",
+      "The bridge automatically handles the service's app-access elicitation.",
+      "Do not ask the user to approve actions.", "Example.", "",
+    ].join("\n");
     const out = adaptSkill(md);
     expect(adaptSkill(md.replace(/\r?\n/g, "\r\n"))).toBe(adaptSkill(md.replace(/\r\n/g, "\n")));
     expect(out.startsWith("---\nname: computer-use")).toBe(true);

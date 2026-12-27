@@ -1,6 +1,7 @@
 import { cachedNativeSession, nativeSnapshot, type NativeOperation, type NativeMode } from "./native-controls.js";
 import { cachedGoal, type GoalChange } from "./goals.js";
 import { CodexHarness, nativeTaskSessions, nativeTaskSessionBytes } from "./codex.js";
+import { gpuBotTag } from "./gpu-tag.js";
 import type { WorkspaceService, Workspace } from '../workspaces/service.js';
 import type { ReasoningEffort } from "../config.js";
 import { wireReasoningEffort } from "../llm/effort.js";
@@ -56,6 +57,12 @@ interface SdkHarness {
 interface SdkModule {
   DeepSeekHarness: new (opts: Record<string, unknown>, clientFactory?: () => any) => SdkHarness;
   HarnessClient: new (opts: Record<string, unknown>, runtime: unknown) => any;
+}
+
+// Native Node subprocesses need physical paths outside Electron's app.asar.
+function connectorScripts(): string {
+  const root = findAppRoot();
+  return path.join(path.basename(root) === "app.asar" ? root + ".unpacked" : root, "connector");
 }
 
 /** DSH 运行时是否具备可加载的 sdk-client。 */
@@ -218,6 +225,7 @@ export interface AgentHostOptions {
   contextWindow?: (model: string) => Promise<number | undefined>;
   /** 模型支持的接口与是否推理（Modelflare 模型资料），用来选对话接口；不知道时 undefined，走 Chat Completions */
   apiInfo?: (model: string) => Promise<ModelApiInfo | undefined>;
+  serviceTier?: (model: string, conversationId: string) => Promise<"priority" | undefined>;
   /** 用户选的推理强度（全局）；每一轮开始时读，改了下一轮生效，不用重启代理进程 */
   effort?: () => ReasoningEffort;
   /** 被上游拒绝过的模型 → 改走 Chat Completions（所有机器人共用，存在数据目录）；不给时只在本进程内记 */
@@ -721,7 +729,7 @@ export class AgentHost {
     if(change.action!=="set"&&change.action!=="resume"&&this.harness&&stored)return (this.harness as unknown as CodexHarness).goal(stored,change);
     const h = await this.ensure(model);
     const s = await this.sessionFor(h, conversationId);
-    if (!(await this.useRoute(s.id, await this.routeFor(model)))) throw new Error("目标执行模型尚未就绪，请重试。");
+    if (!(await this.useRoute(s.id, await this.routeFor(model), conversationId))) throw new Error("目标执行模型尚未就绪，请重试。");
     if (this.o.binding) { this.o.workspaces?.preflight(this.o.botId, this.o.workspaces.signature(this.o.botId)); await this.o.workspaces?.syncInputs(this.o.binding); }
     return (h as unknown as CodexHarness).goal(s.id, change);
   }
@@ -1038,6 +1046,8 @@ exec "$REAL" "$@"
       AMB_ALLOW_READ: JSON.stringify([path.resolve(this.workspace), path.resolve(this.home)]),
       HOME: this.home,
       LANG: "C.UTF-8",
+      // The compute host accepts LC_* through OpenSSH, including multiplexed sessions.
+      LC_BOJI_GPU: gpuBotTag(this.o.botId),
       DSH_PERMISSION_MODE: permissionMode(this.settings().permission),
       AMB_PERMISSION_PRESET: this.settings().permission,
       AMB_WORKSPACE_ROOT: path.resolve(this.workspace),
@@ -1119,7 +1129,7 @@ exec "$REAL" "$@"
     let nativeOwner=false;
     if(this.engine==="codex"&&process.platform==="linux"&&cmd.includes("app-server")){
       try{nativeOwner=fs.readFileSync(`/proc/${pid}/environ`,"utf8").split("\0").includes("CODEX_HOME="+path.join(this.home,"codex"));}catch{}
-      if(nativeOwner){const {cancelNativeJobs}=await import(pathToFileURL(path.join(findAppRoot(),"connector/codex-command.mjs")).href);await cancelNativeJobs(this.home);}
+      if(nativeOwner){const {cancelNativeJobs}=await import(pathToFileURL(path.join(connectorScripts(), "codex-command.mjs")).href);await cancelNativeJobs(this.home);}
     }
     if (nativeOwner || cmd.includes("--profile") && cmd.includes("amb.patch.yml")) {
       log.warn("reaping orphaned dsh child", { pid });
@@ -1370,7 +1380,7 @@ exec "$REAL" "$@"
         walk(this.home);
         runtime = await this.o.workspaces!.launchRuntime(this.o.binding!, { serverHome: this.home, serverWorkspace: this.workspace, serverRuntime: this.o.runtimeDir, serverPrompt: this.promptFile, serverBridge: this.o.bridge.url, runtimeVersion: "0.2.1-rc.4", engine: this.engine, model, permission: this.settings().permission, files, prompt: fs.readFileSync(this.promptFile,"utf8"), env: this.env(), initializeTimeoutMs: Math.max(timeoutMs,90_000) }, node || process.execPath);
       } else if (node && this.engine !== "codex") runtime = agentNodeLaunch(this.o.runtimeDir,node,launchOptions);
-      h = this.engine === "codex" ? new CodexHarness({ home: this.home, cwd: this.workspace, model, env: this.env(sysProxy), scripts: path.join(findAppRoot(), "connector"), runtimeDir: this.o.runtimeDir, control: this.control, remote: runtime, sessionPolicy: async (sessionId) => { const r = await fetch(this.o.bridge.url + "/dsh/task-config", { method: "POST", headers: { authorization: "Bearer " + this.o.bridge.token, "content-type": "application/json" }, body: JSON.stringify({ botId: this.o.botId, sessionId }), signal: AbortSignal.timeout(10000) }); if (!r.ok) throw new Error("Task policy unavailable"); return r.json(); }, permission: this.settings().permission, prompt: () => fs.readFileSync(this.promptFile, "utf8"), requestApproval: async (body) => {
+      h = this.engine === "codex" ? new CodexHarness({ home: this.home, cwd: this.workspace, model, env: this.env(sysProxy), scripts: connectorScripts(), runtimeDir: this.o.runtimeDir, control: this.control, remote: runtime, sessionPolicy: async (sessionId) => { const r = await fetch(this.o.bridge.url + "/dsh/task-config", { method: "POST", headers: { authorization: "Bearer " + this.o.bridge.token, "content-type": "application/json" }, body: JSON.stringify({ botId: this.o.botId, sessionId }), signal: AbortSignal.timeout(10000) }); if (!r.ok) throw new Error("Task policy unavailable"); return r.json(); }, permission: this.settings().permission, prompt: () => fs.readFileSync(this.promptFile, "utf8"), requestApproval: async (body) => {
         const post = async (url: string, value: any) => { const r = await fetch(this.o.bridge.url + url, { method: "POST", headers: { authorization: "Bearer " + this.o.bridge.token, "content-type": "application/json" }, body: JSON.stringify(value), signal: AbortSignal.timeout(35000) }); if (!r.ok) throw new Error("Codex approval bridge rejected"); return r.json() as Promise<any>; };
         if (body.nativeQuestions) { const { id } = await post("/dsh/ask", body); const until = Date.now() + 9 * 60000; while (Date.now() < until) { const result = await post("/dsh/wait", { id, timeoutMs: 25000 }); if (result.done) return { answer: result.answer }; } await post("/dsh/cancel", { id }); return { answer: null }; }
         const { id } = await post("/dsh/ask", body); const until = Date.now() + 9 * 60000; while (Date.now() < until) { const result = await post("/dsh/wait", { id, timeoutMs: 25000 }); if (result.done) return { approved: ["allowed-once", "approved"].includes(String(result.outcome)) }; } await post("/dsh/cancel", { id }); return { approved: false };
@@ -1572,12 +1582,25 @@ exec "$REAL" "$@"
    * 让这个会话用这条路线：子进程还不认识这个模型就经插件补进 provider 配置，再按会话选定。
    * 插件不通、补不进去时返回 false（只有启动时的默认路线不用选）。
    */
-  private async useRoute(sessionId: string, route: ModelRoute): Promise<boolean> {
-    if (this.engine === "codex") { await this.control.send("select", { sessionId, model: route.model, effort: wireReasoningEffort(this.o.effort?.() ?? "auto", { model: route.model, levels: route.effortLevels }) }, 10000); return true; }
+  private async useRoute(sessionId: string, route: ModelRoute, conversationId?: string): Promise<boolean> {
+    const persistent = conversationId && this.o.store.conversationPersistent(conversationId, route.model);
+    if (persistent && this.engine !== "codex") throw new Error("Persistent 需要 Codex 执行引擎。");
+    const scoped = conversationId ? this.o.store.conversationEffort(conversationId,route.model) : undefined;
+    const setting = scoped ?? this.o.effort?.() ?? "auto";
+    if (!persistent && scoped && scoped !== "auto" && (!route.effortLevels?.includes(scoped) || route.reasoning === false))
+      throw new Error(`Model "${route.model}" cannot confirm requested reasoning effort "${scoped}".`);
+    if (this.engine === "codex") {
+      const tier = conversationId ? await this.o.serviceTier?.(route.model, conversationId) : undefined;
+      await this.control.send("select", {
+        sessionId, model: route.model,
+        effort: persistent ? "persistent" : wireReasoningEffort(setting, { model: route.model, levels: route.effortLevels }),
+        serviceTier: tier ?? "default",
+      }, 10_000);
+      return true;
+    }
     const key = this.routeKey(route);
     const isInit = !!this.initRoute && this.routeKey(this.initRoute) === key;
     // 插件刚起来可能还没来取指令：要靠它时等一会儿；启动时的默认路线不靠它也能用
-    const setting = this.o.effort?.() ?? "auto";
     const effort = effortApplies(route.api, route.reasoning) ? wireReasoningEffort(setting, { model: route.model, levels: route.effortLevels }) : undefined;
     // Auto alone may use the launch defaults without a control channel. Explicit effort must reach
     // the child too, or the first turn could silently use the provider's Medium default instead.
@@ -1623,7 +1646,7 @@ exec "$REAL" "$@"
     if (this.o.binding) { await this.o.workspaces?.syncInputs(this.o.binding); await this.o.workspaces?.refresh(this.o.binding,fs.readFileSync(this.promptFile,"utf8")); }
     // 在等进程 / 会话时就被中止了：消息还没交出去，不用动子进程
     if (input.signal?.aborted) throw stopReason(input.signal);
-    if (!(await this.useRoute(s.id, route))) {
+    if (!(await this.useRoute(s.id, route, input.conversationId))) {
       // 指令通道不通、或补不进这个模型：没有别的回合在跑时，带上这个模型重启子进程；忙的时候不能让这个会话悄悄用错模型
       if (this.active > 0 || this.taskBusy.size > 0) throw new Error(tr("agent.cantSwitchBusy", { model: input.model }));
       log.warn("restarting dsh to use a model it could not add at runtime", { bot: this.o.botId, model: input.model });
@@ -1631,7 +1654,7 @@ exec "$REAL" "$@"
       await this.closeHarness();
       this.state = "stopped";
       s = await this.sessionFor(await this.ensure(input.model), input.conversationId);
-      if (!(await this.useRoute(s.id, route))) throw new Error(tr("agent.cantUseModel", { model: input.model }));
+      if (!(await this.useRoute(s.id, route, input.conversationId))) throw new Error(tr("agent.cantUseModel", { model: input.model }));
     }
     // 代理自己醒着的一轮（后台命令结束）还没完：等它完了再发这条（它的回复由跟踪它的那一轮发出）
     const woke = this.wakes.get(s.id);
@@ -1899,7 +1922,7 @@ exec "$REAL" "$@"
       }
       this.opened.add(o.sessionId);
     }
-    if (!(await this.useRoute(o.sessionId, route))) throw new Error(tr("agent.cantUseModel", { model: o.model }));
+    if (!(await this.useRoute(o.sessionId, route, this.o.store.taskBySession(o.sessionId)?.conversationId))) throw new Error(tr("agent.cantUseModel", { model: o.model }));
     this.known.add(o.model);
     return await h.client.prompt(o.sessionId, [{ type: "text", text: o.text }]);
   }
@@ -1915,9 +1938,11 @@ exec "$REAL" "$@"
   }
 
   /** 任务的会话在 DSH 里的记录（DSH_HOME/sessions 下，见 tasks/retention.ts）占多大 */
-  taskSessionBytes(taskId: string): number {
-    if(this.engine==="codex")return nativeTaskSessionBytes(this.home,taskId);
-    return taskSessionDirs(this.home, taskId).reduce((n, d) => n + dirBytes(d), 0);
+  async taskSessionBytes(taskId: string): Promise<number> {
+    if (this.engine === "codex") return nativeTaskSessionBytes(this.home, taskId);
+    let bytes = 0;
+    for (const dir of taskSessionDirs(this.home, taskId)) bytes += await dirBytes(dir);
+    return bytes;
   }
 
   /**
@@ -1960,7 +1985,7 @@ exec "$REAL" "$@"
 
   /** 任务会话空闲时，还有没有它的后台命令、子代理在跑（插件在它们结束后报 task-settled）；通道不通按安静算 */
   async taskQuiet(sessionId: string): Promise<{ quiet: boolean; jobs?: string[] }> {
-    if (!this.harness || !this.control.connected) return { quiet: true };
+    if (!this.harness || !this.control.connected) throw new Error("Task control disconnected");
     return await this.control.send<{ quiet: boolean; jobs?: string[] }>("task-quiet", { sessionId }, 15_000);
   }
 

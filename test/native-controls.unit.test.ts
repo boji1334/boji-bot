@@ -37,7 +37,7 @@ describe("native slash command admission",()=>{
   const {h,s,rpc,notify}=fixture();const run=s.run('first task');await vi.waitFor(()=>expect(rpc).toHaveBeenCalledWith('turn/start',expect.anything()));notify('turn/started',{turn:{id:'t1'}});notify('turn/completed',{turn:{id:'t1',status:'completed'}});await run;
   await (h as any).control('select',{sessionId:s.id,model:'selected-model',effort:'high'});
   const review=h.runOperation(s.id,{action:'review',target:{type:'uncommittedChanges'}});await vi.waitFor(()=>expect(rpc).toHaveBeenCalledWith('review/start',expect.anything()));
-  expect(rpc).toHaveBeenCalledWith('thread/resume',expect.objectContaining({model:'selected-model',config:expect.objectContaining({model_reasoning_effort:'high'})}),60000);
+  expect(rpc).toHaveBeenCalledWith('thread/resume',expect.objectContaining({model:'selected-model',config:expect.objectContaining({model_reasoning_effort:'high','model_providers.boji.request_max_retries':2,'model_providers.boji.stream_max_retries':2,'model_providers.boji.stream_idle_timeout_ms':180_000})}),60000);
   expect(rpc.mock.calls.some(([method])=>method==='thread/inject_items')).toBe(false);
   notify('turn/started',{turn:{id:'t2'}});notify('turn/completed',{turn:{id:'t2',status:'completed'}});await review;
  });

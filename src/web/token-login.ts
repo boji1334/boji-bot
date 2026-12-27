@@ -15,10 +15,12 @@ export function tokenLoginPage(res: http.ServerResponse, status = 200, message =
     // Keep the same-site Origin on native browser form posts for the CSRF check.
     "referrer-policy": "same-origin",
     "x-content-type-options": "nosniff",
-    "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+    "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; manifest-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
   });
   res.end(head ? undefined : `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="manifest" href="/boji-manifest.json" />
+  <link rel="apple-touch-icon" sizes="180x180" type="image/png" href="/amb/botapp/kit/design/boji-cat-home-180-v1.png" />
 <title>访问验证 · boji1334yd-bot</title><style>
 :root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;min-height:100vh;min-height:100dvh;display:grid;place-items:center;background:#0f1216;color:#e6e8eb;font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}.card{width:min(92vw,380px);background:#161a20;border:1px solid #242a33;border-radius:14px;padding:30px 28px 26px;box-shadow:0 18px 50px #0007}.logo{width:40px;height:40px;border-radius:11px;margin-bottom:16px;background:#17b26a;display:grid;place-items:center;font-weight:700;font-size:19px;color:#04140c}h1{margin:0 0 6px;font-size:19px;font-weight:650}.sub{margin:0 0 22px;color:#8b93a1;font-size:13px}label{display:block;font-size:13px;color:#a7aebc;margin-bottom:8px}input{width:100%;padding:12px 13px;border-radius:10px;border:1px solid #2b323c;background:#0e1218;color:#e6e8eb;font-size:16px;outline:none}input:focus{border-color:#17b26a;box-shadow:0 0 0 3px #17b26a29}button{width:100%;margin-top:18px;padding:12px;border:0;border-radius:10px;cursor:pointer;background:#17b26a;color:#04140c;font-weight:700;font-size:15px}.error{margin:14px 0 0;padding:9px 11px;border-radius:9px;font-size:13px;background:#e5484d1f;color:#ff8b8f;border:1px solid #e5484d4d}
 </style></head><body><form class="card" method="post" action="${LOGIN_PATH}">

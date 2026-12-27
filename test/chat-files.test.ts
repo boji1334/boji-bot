@@ -286,34 +286,37 @@ describe("界面：交付的文件", () => {
   const pdf = { path: "/d/workspaces/b1/报告.pdf", name: "报告.pdf", size: 1258291 };
   const url = `/amb/api/conversations/${encodeURIComponent(conv)}/file?path=${encodeURIComponent(pdf.path)}`;
 
-  it("网页：整张卡片是链接，在新标签页打开；名字下面是大小；没有「在文件夹中显示」", async () => {
+  it("网页：文件名下显示大小，预览和下载各用独立控件", async () => {
     const { FileCard, fileUrl } = await load();
     expect(fileUrl(conv, pdf.path)).toBe(url);
     const v = FileCard({ file: pdf, conv, canOpen: false });
-    expect(v.type).toBe("a");
-    expect(v.props).toMatchObject({ class: "file-card", href: url, target: "_blank", rel: "noopener", title: "打开 报告.pdf" });
+    expect(v.type).toBe("div");
+    expect(v.props.href).toBeUndefined();
+    expect(v.props.onClick).toBeUndefined();
+    expect(find(v, (n) => n.type === "a")[0].props).toMatchObject({ href: url, download: pdf.name });
+    expect(find(v, (n) => n.type === "button" && n.props?.["aria-label"] === "预览")).toHaveLength(1);
     expect(find(v, (n) => n.props?.class === "fsub num")[0].props.children).toBe("1.2 MB");
     expect(find(v, (n) => n.props?.icon === "folder")).toHaveLength(0);
   });
 
-  it("桌面版：点卡片用系统程序打开，右边是「在文件夹中显示」；找不到的文件不能点", async () => {
+  it("桌面版保留文件夹入口，找不到的文件停用预览和下载", async () => {
     const { FileCard } = await load();
     const v = FileCard({ file: pdf, conv, canOpen: true });
     expect(v.type).toBe("div");
-    expect(find(v, (n) => n.type === "button" && n.props?.class === "file-open")).toHaveLength(1);
+    expect(find(v, (n) => n.type === "button" && n.props?.["aria-label"] === "预览")).toHaveLength(1);
     expect(find(v, (n) => n.props?.icon === "folder")[0].props.label).toBe("在文件夹中显示");
     const gone = FileCard({ file: { ...pdf, gone: true }, conv, canOpen: true });
-    expect(gone.props.class).toBe("file-card off");
-    expect(find(gone, (n) => n.type === "a" || n.type === "button")).toHaveLength(0);
+    expect(gone.props.class).toContain("off");
+    expect(find(gone, (n) => n.type === "a")).toHaveLength(0);
+    expect(find(gone, (n) => n.type === "button" && n.props?.disabled === true)).toHaveLength(2);
     expect(find(gone, (n) => n.props?.class === "fsub num")[0].props.children).toBe("找不到文件");
   });
 
-  it("图片：缩略图直接显示，网页里点开是新标签页，桌面版是按钮；其它文件是卡片", async () => {
-    const { ImageFile, DeliveredFiles } = await load();
+  it("图片和文档共用附件卡片", async () => {
+    const { FileCard, DeliveredFiles } = await load();
     const png = { path: "/d/workspaces/b1/cover.png", name: "cover.png", size: 10, image: true };
-    // ImageFile 用了 useState：在组件外调用时给它一个假的 hooks 环境太麻烦，这里看 DeliveredFiles 把图片和文件分给谁
     const list = DeliveredFiles({ files: [png, pdf], conv, canOpen: false });
-    const kids = find(list, (n) => n.type === ImageFile || (n.type && n.type.name === "FileCard"));
+    const kids = find(list, (n) => n.type === FileCard);
     expect(kids.map((k) => k.props.file.name)).toEqual(["cover.png", "报告.pdf"]);
     expect(DeliveredFiles({ files: [], conv, canOpen: false })).toBeNull();
   });

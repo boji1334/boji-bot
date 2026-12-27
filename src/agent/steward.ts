@@ -7,6 +7,7 @@
  */
 
 export const CHECK_RATIO = 0.8;
+export const CODEX_SEGMENT_RATIO = 0.55;
 const HARD_SHARE = 0.95;
 const STEWARD_CHARS = 18_000; // ≈ 6k tokens
 const LINE_MAX = 1_500;
@@ -100,6 +101,27 @@ export const HANDOFF_SYSTEM = [
   "- 尚未完成或可能被追问的事项。",
   "不要编造，不要回答对话里的问题，不要提到本请求。只输出便条正文，不超过 1200 字。",
 ].join("\n");
+
+export const CODEX_HANDOFF_SYSTEM = [
+  HANDOFF_SYSTEM.replace("只输出便条正文，不超过 1200 字。", "便条不超过 1200 字。"),
+  "先判断最近的任务是否已交付并告一段落。只要尚未交付、还在等待用户或结果、或看不准，就返回 {\"action\":\"keep\"}。",
+  "有明确阶段性收尾才返回 {\"action\":\"switch\",\"handoff\":\"交接便条\"}。保留用户最后确认的数据口径和最近相关的消息编号。只返回 JSON。",
+].join("\n");
+
+export function codexHandoff(value: string): string {
+  try {
+    const result = JSON.parse(value.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1"));
+    return result?.action === "switch" && typeof result.handoff === "string" ? result.handoff.trim().slice(0, 2500) : "";
+  } catch {
+    return "";
+  }
+}
+
+/** Relative references belong to the existing thread even after a completed turn. */
+export function continuesSegment(text: string): boolean {
+  return /^(?:\s|[，。！？、:：])*(?:继续|接着|然后|刚才|上一|这个|那个|这张|那张|这份|那份|还是|再[问说试跑查改发做看补核验给帮来]|按[照刚上原你]|上面|前面|还有|follow\s*up\b|continue\b|keep going\b|as above\b|what about\b|(?:this|that|the previous)\b)/iu.test(text) ||
+    /(?:按|用|基于|参考)\s*(?:刚才|之前|上次|上面|上一版)|(?:same|previous|earlier)\s+(?:file|result|version)\b/iu.test(text);
+}
 
 export const REVIEW_SYSTEM = [
   "你是 AI 助手的记忆整理员。下面给出助手当前的长期记忆和最近一段对话。",

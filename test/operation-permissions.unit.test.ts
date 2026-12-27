@@ -99,7 +99,43 @@ describe("actual runtime gate hook", () => {
   it("request approval applies to child agents too", async () => {
     expect(await run("ask", { ...call("read", { file_path: "fixture.txt" }), agent: { session: { id: "child-123" } } })).toMatchObject({ kind: "ask" });
   });
-  it("full bots do not silently raise scheduled rule privileges", async () => {
+  it("accepts task and configured rule receipts while preserving tool restrictions", async () => {
+    const presets = ((globalThis as any)[Symbol.for("amb.session.presets")] ??= new Map());
+    const receipt = (id: string) => ({ ...call("task_report", { state: "done", summary: "checked" }), agent: { session: { id } } });
+    const rule = receipt("rule-receipt");
+    expect(await run("workspace", receipt("chat"))).toMatchObject({ kind: "ask" });
+    expect(await run("full", rule)).toMatchObject({ kind: "ask" });
+    presets.set(rule.agent.session.id, "read-only");
+    try {
+      for (const request of [receipt("task-receipt"), rule]) {
+        expect(await run("workspace", request)).toEqual({ kind: "allow" });
+        for (const kind of ["deny", "ask"]) {
+          const decision = { kind, reason: "other tool guard" };
+          expect(await run("workspace", request, decision)).toBe(decision);
+        }
+      }
+      expect(await run("full", rule)).toEqual({ kind: "allow" });
+      const write = { ...call("bash", { command: "echo test > probe.txt" }), agent: rule.agent };
+      expect(await run("full", write)).toMatchObject({ kind: "ask" });
+    } finally {
+      presets.delete(rule.agent.session.id);
+    }
+  });
+  it("only a confirmed full rule and its children inherit full operation access", async () => {
+    const key = Symbol.for("amb.session.presets");
+    const presets = ((globalThis as any)[key] ??= new Map());
+    for (const id of ["rule-live", "child-live"]) {
+      const command = { ...call("bash", { command: "pwd && echo done >> journal", workdir: outside }), agent: { session: { id } } };
+      try {
+        presets.set(id, "danger-full-access");
+        expect(await run("full", command)).toEqual({ kind: "allow" });
+        expect(await run("ask", command)).toMatchObject({ kind: "ask" });
+        presets.set(id, "read-only");
+        expect(await run("full", command)).toMatchObject({ kind: "ask" });
+      } finally {
+        presets.delete(id);
+      }
+    }
     expect(await run("full", { ...call("bash", { command: "rm -rf fixture-only" }), agent: { session: { id: "rule-fixture" } } })).toMatchObject({ kind: "ask" });
     expect(await run("full", call("bash", { command: "rm -rf fixture-only" }))).toEqual({ kind: "allow" });
   });

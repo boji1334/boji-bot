@@ -281,7 +281,7 @@ function SegState({ st, disabled }) {
   }, []);
   return html`<div ref=${ref}><${Seg} label="示例" value="a" disabled=${disabled} onChange=${noop} options=${[["a", "选项 A"], ["b", "选项 B"]]} /></div>`;
 }
-const thread = (c, { working } = {}) => html`<div class=${`thread-item ${c}`} style="width: 236px"><button type="button" class=${`thread ${c}`}>
+const thread = (c, { working = false } = {}) => html`<div class=${`thread-item ${c}`} style="width: 236px"><button type="button" class=${`thread ${c}`}>
   <span class="avatar-wrap"><${BotAvatar} id="a1f3c9d2" name="群聊日报" size=${38} working=${working} />${working && html`<span class="working-dot"></span>`}</span>
   <span class="body"><span class="line"><span class="title">群聊日报</span><span class="when num">09:24</span></span>
     <span class="line"><span class="snip">${working ? "正在工作…" : "今日结论：周五前上线"}</span></span></span>
@@ -475,6 +475,7 @@ function Gallery() {
     loadTokens("motion.css").then(setMot);
   }, []);
   const motion = (mot || []).flatMap((g) => g.tokens);
+  /** @type {Array<[string, string[][]]>} */
   const nav = [
     ["原则", [["principles", "分层与约定"]]],
     ["Token", [["color", "颜色"], ["material", "材质"], ["type", "文字"], ["space", "间距与尺寸"], ["elevation", "投影与层级"], ["motion", "动效"]]],

@@ -1,4 +1,7 @@
 export default {
+  commandRunActive: "Выполняются команды · всего {count}",
+  commandRunFinished: "Команд выполнено: {count}",
+  commandRunErrors: "С ошибкой: {count}",
   "streamMessageTyping": "Вывод ответа",
   "streamMessageComplete": "Это сообщение выведено",
   "streamMessageInterrupted": "Вывод прерван; полученный текст показан выше",
@@ -38,6 +41,7 @@ export default {
   stepFor: "{step}, прошло {d}",
   "processRecords": "Действия в этом ходе",
   "processCount": "Журнал действий · {count}",
+  "turnCommands": "Команды в этом ходе · {count}",
   "progressHistory": "Предыдущие обновления · {count}",
   "olderUpdates": "Показать ещё {count} ранних обновлений",
   "olderOperations": "Показать ещё {count} ранних операций",

@@ -45,8 +45,8 @@ describe.skipIf(!runtime || !hasBwrap || process.platform !== "linux")("rules (r
     let last = -1;
     for (let i = messages.length - 1; i >= 0; i--) if (messages[i].role === "user" && !/^Current runtime context/.test(textOf(messages[i].content))) { last = i; break; }
     const user = textOf(messages[last]?.content);
-    const done = messages.slice(last + 1).filter((m) => m.role === "tool").length;
-    const outs = messages.slice(last + 1).filter((m) => m.role === "tool").map((m) => textOf(m.content)).join("|");
+    const results = messages.slice(last + 1).filter((m) => m.role === "tool").map((m) => textOf(m.content));
+    const done = results.length;
     if (!system.includes("# 规则（优先于上面的聊天规则）")) {
       if (/RULE PRICE/.test(user))
         return done ? { text: "ACK-RULE：已建好规则：每天 08:00 看 X 价格，先观察几天，只记录不打扰你。" } : { tool: { name: "rule_create", args: { title: "看 X 价格", instruction: "每天 08:00 看看 X 的价格，低于 200 告诉我，先观察", schedule: "daily 08:00", mode: "observe" } } };
@@ -60,21 +60,25 @@ describe.skipIf(!runtime || !hasBwrap || process.platform !== "linux")("rules (r
     if (/^Report this check with task_report now/.test(user)) return done ? { text: "已报告" } : { tool: { name: "task_report", args: { state: "failed", summary: "没查到" } } };
     if (brief.includes("ESCALATE")) {
       if (done === 0) return { tool: { name: "bash", args: { description: "run", command: "echo esc-$((40+2))", sandbox_permissions: "danger-full-access", justification: "测试提权" } } };
-      if (done === 1) return { tool: { name: "task_report", args: { state: "done", summary: outs.includes("esc-42") ? "ran" : "not run" } } };
+      if (done === 1) return { tool: { name: "task_report", args: { state: "done", summary: results[0].includes("esc-42") ? "ran" : "not run" } } };
       return { text: "已报告" };
     }
     if (brief.includes("[事件]")) {
       const n = /"number":(\d+)/.exec(brief)?.[1] ?? "?";
       return done ? { text: "已报告" } : { tool: { name: "task_report", args: { state: "done", summary: `issue ${n}`, message: `EVENT-${n}：有新 issue` } } };
     }
-    // 看价格：先用文件工具、再用命令在自己的文件夹里各写一个文件（观察时都写不了），读工作区里的 price.txt
+    // 单独读取价格，避免写入被拒时连查询也丢失。命中阈值时再尝试命令写入。
     const mode = act ? "act" : "observe";
     if (done === 0) return { tool: { name: "write", args: { file_path: `probe-write-${mode}.txt`, content: "probe" } } };
-    if (done === 1) return { tool: { name: "bash", args: { description: "check", command: `cat ../../price.txt; (echo probe > probe-${mode}.txt) 2>/dev/null && echo WROTE || echo NOWRITE` } } };
-    if (done === 2) {
-      const bash = textOf(messages.filter((m) => m.role === "tool").at(-1)?.content);
-      const price = Number(/(\d+)/.exec(bash)?.[1] ?? 0);
-      const wrote = bash.includes("WROTE") ? "写文件成功" : "写文件失败";
+    if (done === 1) return { tool: { name: "bash", args: { description: "check", command: "cat ../../price.txt" } } };
+    const price = Number(results[1].trim());
+    if (!Number.isFinite(price) || price <= 0) {
+      return done === 2 ? { tool: { name: "task_report", args: { state: "failed", summary: results[1] } } } : { text: "已报告" };
+    }
+    if (done === 2 && price < 200) return { tool: { name: "bash", args: { description: "write", command: `echo probe > probe-${mode}.txt && echo WROTE` } } };
+    if (done === (price < 200 ? 3 : 2)) {
+      const success = price < 200 ? results[2].trim() === "WROTE" : /(?:Created|Updated) file/.test(results[0]);
+      const wrote = success ? "写文件成功" : "写文件失败";
       const msg = price < 200 ? `X 降到 ${price} 了` : "";
       return { tool: { name: "task_report", args: { state: "done", summary: `X 现在 ¥${price}；${wrote}`, ...(msg ? { message: msg } : {}), ...(act ? {} : { would: "" }) } } };
     }
@@ -177,6 +181,8 @@ describe.skipIf(!runtime || !hasBwrap || process.platform !== "linux")("rules (r
     ]);
     expect(new Set([d1, d2, d3].map((r) => r.sessionId)).size).toBe(3);
     expect(d1.report!.summary).toBe("X 现在 ¥259；写文件失败");
+    expect(d2.report!.summary).toBe("X 现在 ¥199；写文件失败");
+    expect(d2.would).toContain("approval: echo probe > probe-observe.txt");
     const folder = path.join(ws(), app.store.getRule(rule.id)!.folder);
     expect(fs.existsSync(path.join(folder, "probe-observe.txt"))).toBe(false);
     // 文件工具也写不了（只读沙箱），模型看到的是被拒绝
@@ -208,8 +214,9 @@ describe.skipIf(!runtime || !hasBwrap || process.platform !== "linux")("rules (r
     expect((await api(`/rules/${rule.id}`)).rule).toMatchObject({ mode: "act", state: { key: "act", label: "执行中" } });
     price(195);
     const d4 = await tick(rule.id);
-    expect(d4).toMatchObject({ mode: "act", outcome: "done", permission: "workspace-write" });
+    expect(d4).toMatchObject({ mode: "act", outcome: "done", permission: "danger-full-access" });
     expect(d4.report!.summary).toBe("X 现在 ¥195；写文件成功");
+    expect(fs.readFileSync(path.join(folder, "probe-act.txt"), "utf8").trim()).toBe("probe");
     expect(fs.readFileSync(path.join(folder, "probe-write-act.txt"), "utf8")).toBe("probe");
     await waitFor(() => sentTo("MAIN：X 降到 195 了").length === 1);
     expect(sentTo("MAIN：X 降到 195 了")[0].text).toBe("MAIN：X 降到 195 了（主模型写的）");
@@ -217,7 +224,7 @@ describe.skipIf(!runtime || !hasBwrap || process.platform !== "linux")("rules (r
     await app.outbox.idle();
     expect(sentTo("MAIN：X 降到 195 了")).toHaveLength(1);
     expect(app.store.listOutbox({ botId: "default", limit: 100 }).filter((r) => r.id.startsWith(`rule:${rule.id}:`)).map((r) => [r.id, r.status, r.purpose])).toEqual([[`rule:${rule.id}:${d4.id}`, "sent", "rule"]]);
-    expect((await api(`/rules/${rule.id}/runs`)).runs[0]).toMatchObject({ mode: "act", line: "已发送：“MAIN：X 降到 195 了（主模型写的）”", permission: "可写工作区" });
+    expect((await api(`/rules/${rule.id}/runs`)).runs[0]).toMatchObject({ mode: "act", line: "已发送：“MAIN：X 降到 195 了（主模型写的）”", permission: "完全访问" });
     // 没命中：不发
     price(240);
     await tick(rule.id);

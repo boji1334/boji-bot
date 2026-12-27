@@ -48,6 +48,7 @@ export default {
   pending: "{count} 个待审批",
   needs: "{count} 件事需要你",
   moreFor: "{name} 的更多操作",
+  reorderHint: "按住头像拖动排序",
   actionsFor: "{name} 的操作",
   menu: {
     settings: "机器人设置",

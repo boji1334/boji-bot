@@ -15,7 +15,6 @@ export function upsertAssistantText(messages=[],update) {
 }
 export function visibleAssistantText(item) {
   return (item.assistantMessages||[]).filter(message=>message.text &&
-    !(message.phase==='commentary'&&message.status==='complete') &&
     !(message.status==='interrupted'&&(item.interim||[]).includes(message.text)) &&
     !(message.status==='complete'&&(item.nativeReplies||[]).some(r=>r.id===message.turnId&&r.text===message.text)));
 }

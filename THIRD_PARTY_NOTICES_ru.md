@@ -264,3 +264,11 @@ The white studio geometry is adapted from [Charonyuu/grokbot-office](https://git
 ## xterm.js
 
 The remote GPU terminal uses xterm.js 6.0.0 and FitAddon 0.11.0 (MIT). Source: https://github.com/xtermjs/xterm.js. License: `ui/vendor/xterm/LICENSE`.
+
+## Research workspace components
+
+- The group engine is built from [stablyai/orca](https://github.com/stablyai/orca), copyright (c) 2026 Lovecast Inc. (MIT). The checked-in source revision and digest are recorded in `vendor/orca-groups/release.json`. The engine includes the upstream license and bundled notices. The web adapter and host bindings are maintained here.
+- OpenMausBot theme and mascot assets are under Apache-2.0. See `ui/vendor/openmaus/LICENSE` and `ui/vendor/openmaus/NOTICE`. The separate Lucide icon terms are in `ui/vendor/openmaus/LUCIDE-LICENSE.txt`.
+- The math renderer uses [KaTeX](https://github.com/KaTeX/KaTeX), copyright (c) 2013–2020 Khan Academy and other contributors, under the MIT License. See `ui/vendor/katex/LICENSE`.
+- The v1 microphone worklet and compatibility files include [sherpa-onnx v1.12.36](https://github.com/k2-fsa/sherpa-onnx/tree/v1.12.36) code under Apache-2.0. The legacy loader uses adjusted file offsets. See [the v1 license](ui/voice/v1/LICENSE.txt).
+- The v2 browser recognizer uses [sherpa-onnx v1.12.36](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v1.12.36), ONNX Runtime (MIT) and Silero VAD (MIT). The [preparation script](scripts/prepare-sensevoice.mjs) downloads and verifies the runtime and [SenseVoiceSmall](https://github.com/FunAudioLLM/SenseVoice) weights. The weights are governed by the FunASR Model Open Source License Agreement. See [the notices](ui/voice/v2/NOTICE.txt) and [license texts](ui/voice/v2/licenses).

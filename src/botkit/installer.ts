@@ -38,12 +38,8 @@ export interface InstallerOptions {
   startBot: (botId: string) => Promise<void>;
 }
 
-export function settingsFor(entry: Pick<CatalogEntry, "permissions" | "avatar">): BotSettings {
-  return normalizeSettings({
-    avatar: entry.avatar,
-    permission: entry.permissions.includes("workspace-write") ? "workspace" : "readonly",
-    computerUse: { enabled: entry.permissions.includes("computer-use") },
-  });
+export function settingsFor(entry: Pick<CatalogEntry, "avatar">): BotSettings {
+  return normalizeSettings({ avatar: entry.avatar });
 }
 
 export class BotInstaller {
@@ -154,7 +150,7 @@ export class BotInstaller {
     await this.o.stopAgent(botId);
     this.o.store.updateBot(botId, {
       systemPrompt: persona,
-      settings: { ...bot.settings, ...settingsFor(entry), avatar: bot.settings.avatar || entry.avatar },
+      settings: { ...bot.settings, avatar: bot.settings.avatar || entry.avatar },
       app: { ...ref, version: entry.version, ui: entry.ui.sha256, runtime: entry.runtime.sha256, permissions: entry.permissions, skills },
     });
     return "updated";

@@ -41,6 +41,7 @@ export const zh = {
   needsApproval: "需要批准：{what}",
   permReadOnly: "只读",
   permWorkspace: "可写工作区",
+  permFull: "完全访问",
   // 跳过、失败的原因（存的是代码，显示时再翻；没有给出结果、模型一直出错、代理没能启动 / 不可用用 tasks.* 的）
   whyAppOff: "电脑没开",
   whyBusy: "一直在忙",
@@ -141,6 +142,7 @@ export const en: Catalog<typeof zh> = {
   needsApproval: "Needs approval: {what}",
   permReadOnly: "Read-only",
   permWorkspace: "Can write the workspace",
+  permFull: "Full access",
   whyAppOff: "the computer was off",
   whyBusy: "no free slot",
   whyOverlap: "the last run was still going",

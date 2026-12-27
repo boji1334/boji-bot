@@ -1,22 +1,32 @@
 // Keep decorative animations out of hidden tabs and off-screen message history.
-import {reducedMotion} from '../design/motion.js';
+import {motionPreference, reducedMotion} from '../design/motion.js';
 const targets = new Map();
-let observer,preferences;const mq=matchMedia('(prefers-reduced-motion: reduce)');
-const publish = () => {
-  for (const [el, entry] of targets) entry.change(entry.visible && document.visibilityState !== "hidden"&&!reducedMotion());
-};
-export function watchVisibleMotion(el, change) {
-  if (!targets.size){document.addEventListener("visibilitychange", publish);mq.addEventListener('change',publish);preferences=new MutationObserver(publish);preferences.observe(document.documentElement,{attributes:true,attributeFilter:['data-motion']});}
+let observer, preferences;
+function notify(entry) {
+  const enabled = entry.visible && document.visibilityState !== "hidden" && (entry.staticContent || !reducedMotion());
+  if (entry.enabled === enabled) return;
+  entry.enabled = enabled;
+  entry.change(enabled);
+}
+const publish = () => { for (const entry of targets.values()) notify(entry); };
+export function watchVisibleMotion(el, change, { staticContent = false } = {}) {
+  if (!targets.size) {
+    document.addEventListener("visibilitychange", publish);
+    motionPreference?.addEventListener?.("change", publish);
+    if (typeof MutationObserver !== "undefined" && document.documentElement) {
+      preferences = new MutationObserver(publish);
+      preferences.observe(document.documentElement, { attributes: true, attributeFilter: ["data-motion"] });
+    }
+  }
   if (!observer && typeof IntersectionObserver !== "undefined") observer = new IntersectionObserver((entries) => {
     for (const entry of entries) {
       const target = targets.get(entry.target);
-      if (target) target.visible = entry.isIntersecting;
+      if (target) { target.visible = entry.isIntersecting; notify(target); }
     }
-    publish();
   });
-  targets.set(el, { visible: !observer, change });
+  targets.set(el, { visible: !observer, change, staticContent });
   if (observer) observer.observe(el);
-  publish();
+  notify(targets.get(el));
   return () => {
     observer?.unobserve(el);
     targets.delete(el);
@@ -24,7 +34,9 @@ export function watchVisibleMotion(el, change) {
       observer?.disconnect();
       observer = undefined;
       document.removeEventListener("visibilitychange", publish);
-      mq.removeEventListener('change',publish);preferences?.disconnect();preferences=undefined;
+      motionPreference?.removeEventListener?.("change", publish);
+      preferences?.disconnect();
+      preferences = undefined;
     }
   };
 }

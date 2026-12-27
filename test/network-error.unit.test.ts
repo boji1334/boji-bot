@@ -9,6 +9,46 @@ import { registerSecret } from "../src/log.js";
 const windowsError = 'Modelflare: Post "https://modelflare.dev/v1/responses": proxyconnect tcp: dial tcp 127.0.0.1:7897: connectex: No connection could be made because the target machine actively refused it.';
 const agentError = `magpie-responses API error (502): ${JSON.stringify({ code: null, message: windowsError, param: null, type: "api_error" })}`;
 
+describe("model relay connection timeout", () => {
+  const timeout = 'stream disconnected before completion: relay: Post "http://192.0.2.1:8080/v1/responses": dial tcp 192.0.2.1:8080: connect: operation timed out';
+  it("extracts the native retry cause while keeping the counter and redacting details", () => withLang("zh-CN", () => {
+    const log = new ActivityLog();
+    const secret = "relay-test-private-credential";
+    registerSecret(secret);
+    log.apply("llm/retry", {
+      retry: 1, maxRetries: 2,
+      failure: { message: "Reconnecting... 1/2", additionalDetails: timeout + " " + secret },
+    });
+    expect(log.steps[0].summary).toContain("1/2");
+    expect(log.steps[0].summary).toContain("连接模型服务超时");
+    expect(log.steps[0].output).toContain("dial tcp");
+    expect(log.steps[0].output).not.toContain(secret);
+  }));
+  it("explains the failed connection in chat while retaining the details in activity", () => withLang("zh-CN", () => {
+    const log = new ActivityLog();
+    log.apply("llm/retry", { retry: 1, maxRetries: 2, failure: { message: timeout } });
+    log.apply("turn/end", { turn: 1, reason: { kind: "error", error: { message: timeout } } });
+    const message = turnFailedText(new Error(timeout), log.steps);
+    expect(message).toContain("连接模型服务超时");
+    expect(message).not.toContain("192.0.2.1");
+    expect(log.steps.map(step => step.kind)).toEqual(["retry", "error"]);
+    for (const step of log.steps) {
+      expect(step.summary).toContain("连接模型服务超时");
+      expect(step.output).toContain("dial tcp");
+    }
+  }));
+
+  it.each([
+    "stream disconnected before completion: idle timeout waiting for SSE",
+    'Post "http://192.0.2.1:8080/v1/responses": read tcp 192.0.2.1:8080: i/o timeout',
+    timeout.replace("operation timed out", "connection refused"),
+    timeout.replace("dial tcp", "proxyconnect tcp: dial tcp"),
+    timeout.replace("/v1/responses", "/upload"),
+  ])("preserves other errors: %s", message => withLang("zh-CN", () => {
+    expect(turnFailedText(new Error(message), [])).toContain(message);
+  }));
+});
+
 describe("local network proxy failures", () => {
   it("recognizes the reported nested Windows error before it is truncated", () => withLang("zh-CN", () => {
     const message = turnFailedText(new Error(agentError), []);

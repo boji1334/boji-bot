@@ -1,10 +1,19 @@
 export default {
+  resultTitle: "작업 결과",
+  resultMissing: "현재 대화에 이 결과가 더 이상 없습니다.",
+  followup: {"queue":"대기열","steer":"지시 추가","wait":"현재 턴에서 지시를 받지 않았습니다. 대기열 순서대로 처리합니다."},
   attachments: {
     "add": "이미지 또는 파일 추가",
     "preview": "전송할 첨부 파일",
     "remove": "{name} 제거",
     "drop": "여기에 이미지 또는 파일 놓기",
     "uploading": "업로드 중 {index}/{total} · {name}",
+    "uploadBatch": "첨부 파일 업로드 중 · {done}/{total}개 확인",
+    "uploadConfirming": "전송 완료, 확인 대기 중",
+    "uploadStalled": "업로드 진행 일시 중지",
+    "uploadRetrying": "업로드 재시도 중 · {count}회",
+    "uploadEta": "약 {time} 남음",
+    "connectionFailed": "실시간 연결이 끊겼습니다",
     "count": "메시지당 최대 8개 파일",
     "size": "빈 파일은 제외하며 파일당 최대 10 MB",
     "total": "첨부 파일 총 용량은 최대 20 MB",
@@ -61,7 +70,7 @@ export default {
     latestOutput: "Latest output: {text}",
     waitTool: "Waiting for {tool} to return. New output will appear here.",
     lastStep: "Latest operation: {step} ({state}). Waiting for the next update.",
-    waitModel: "Request submitted. Waiting for a progress update from the model.",
+    waitModel: "요청을 보냈습니다. 모델의 진행 상황을 기다리는 중입니다.",
     noProgress: "No new execution progress for {d}. Status is unconfirmed; this does not prove training is running.",
 
     "stopping": "중지 중…",

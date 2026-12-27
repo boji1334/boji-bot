@@ -74,11 +74,12 @@ export class DeviceEngine {
       if (args.final) fs.renameSync(temp, file);
       return { bytes: offset + bytes.length };
     }
+    if (args.exact === true && fs.realpathSync(file) !== file) throw Error("The file is not at its declared path");
     const stat = fs.statSync(file); if (!stat.isFile() || stat.nlink > 1 || stat.size > MAX_FILE) throw Error('Expected a file up to 50 MiB');
     const offset = Number(args.offset || 0); if (!Number.isSafeInteger(offset) || offset < 0 || offset > stat.size) throw Error('Invalid file offset');
     const bytes = Buffer.alloc(Math.min(256 * 1024, stat.size - offset)); const fd = fs.openSync(file, 'r');
     try { fs.readSync(fd, bytes, 0, bytes.length, offset); } finally { fs.closeSync(fd); }
-    return { data: bytes.toString('base64'), size: stat.size, next: offset + bytes.length };
+    return { ...(args.exact === true ? { exact: true } : {}), data: bytes.toString('base64'), size: stat.size, next: offset + bytes.length };
   }
 
   async httpBridge() {
@@ -135,7 +136,8 @@ export class DeviceEngine {
     const token = crypto.randomBytes(24).toString('base64url');
     const env = {};
     for (const key of ['PATH','Path','SystemRoot','WINDIR','ComSpec','PATHEXT','USERPROFILE','APPDATA','LOCALAPPDATA','TEMP','TMP','ProgramFiles','ProgramFiles(x86)','HOMEDRIVE','HOMEPATH','USER','LOGNAME','SHELL','LANG','TZ','HTTP_PROXY','HTTPS_PROXY','NO_PROXY','ALL_PROXY']) if (process.env[key]) env[key] = process.env[key];
-    for (const [key, value] of Object.entries(spec.env || {})) if (/^(?:AMB_|DSH_|LANG$|TZ$)/.test(key) && !['AMB_MAGPIE_KEY','AMB_BRIDGE_TOKEN'].includes(key)) env[key] = rewrite(value);
+    // A server-local executable path is not a Codex override for the selected device.
+    for (const [key, value] of Object.entries(spec.env || {})) if (/^(?:AMB_|DSH_|LANG$|TZ$)/.test(key) && !['AMB_MAGPIE_KEY','AMB_BRIDGE_TOKEN','AMB_CODEX_BIN'].includes(key)) env[key] = rewrite(value);
     Object.assign(env, { DSH_HOME: home, HOME: home, BOJI_CONNECTOR_STATE: this.stateDir, AMB_BRIDGE_URL: bridge, AMB_BRIDGE_TOKEN: token, AMB_MAGPIE_KEY: token, AMB_WORKSPACE_ROOT: root, AMB_DENY_READ: JSON.stringify([state]), AMB_ALLOW_READ: JSON.stringify([root, home]) });
     this.scopes.set(spec.id, { id: spec.id, root, token, home, prompt, rewrite, engine:spec.engine, input: '' });
     const bin = typeof manifest.bin === 'string' ? manifest.bin : manifest.bin.dsh;

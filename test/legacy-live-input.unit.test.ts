@@ -1,0 +1,25 @@
+import { describe, expect, it } from "vitest";
+// @ts-expect-error browser ESM
+import { mergeChatItems, latestLiveProgress } from "../ui/lib/chat-timeline.js";
+const files=[{path:'/ws/inbox/20261129-1.png',name:'image.png',size:345901},{path:'/ws/inbox/20261129-2.png',name:'image.png',size:351787}];
+const stored=files.map(f=>({...f,name:f.path.split('/').at(-1)})),text='参照两篇论文添加伪代码',start=100_000;
+const snap={id:'server',startedAt:start,userText:text,userFiles:files};
+const user={id:'m17',mid:17,role:'user',at:start+464,text:text+'\n[图片 inbox/20261129-1.png]\n[图片 inbox/20261129-2.png]',files:stored};
+const echo={id:'u',role:'user',at:start,turn:'server',text,files}; const live={id:'a',role:'assistant',live:true,at:start,startedAt:start,turn:'server',text:'',interim:['核对完两篇。']};
+const ids=(xs:any[])=>xs.map(x=>x.id);
+describe('the direct-chat timeline when the live server omits the persisted input id',()=>{
+ it('renders two screenshots once, before live prose and tool rows, despite a 464 ms clock inversion',()=>{const h=JSON.stringify(user),a=JSON.stringify(live);const rows=mergeChatItems([user],[echo,live],[snap]);expect(ids(rows)).toEqual(['m17','a']);expect(rows[1].at).toBe(user.at);expect(rows[1].startedAt).toBe(start);expect(rows[0].files).toEqual(stored);expect(JSON.stringify(user)).toBe(h);expect(JSON.stringify(live)).toBe(a);});
+ it('retains row order when paging history again after the echo was removed',()=>{const rows=mergeChatItems([user],[echo,live],[snap]);expect(ids(mergeChatItems([{id:'m8',role:'assistant',at:4},user],[rows[1]]))).toEqual(['m8','m17','a']);});
+ it('links local optimistic IDs through the input ACK on the assistant row',()=>{expect(ids(mergeChatItems([user],[{...echo,turn:'l1'},{...live,turn:'l1',serverTurn:'server'}],[snap]))).toEqual(['m17','a']);});
+ it('matches one fresh text-only input, not older identical sends',()=>{const old={...user,id:'old',at:start-100,mid:12,text,files:[]};const newUser={...user,text,files:[]};expect(ids(mergeChatItems([old,newUser],[{...echo,files:[]},live],[{...snap,userFiles:[]}]))).toEqual(['old','m17','a']);});
+ it('never treats an attachment-only input as an empty background wake',()=>{const u={...user,text:user.text.slice(text.length).trim()};expect(ids(mergeChatItems([u],[{...echo,text:''},live],[{...snap,userText:''}]))).toEqual(['m17','a']);expect(ids(mergeChatItems([u],[live],[{...snap,userFiles:[],userText:''}]))).toContain('m17');});
+ it('keeps unrelated references, same filenames with different paths, and different sizes distinct',()=>{for(const row of [{...user,text:text+'\n[我的备注]'}, {...user,files:stored.map(f=>({...f,path:f.path.replace('/ws/','/elsewhere/')}))},{...user,files:[stored[0],{...stored[1],size:4}]}])expect(mergeChatItems([row],[echo,live],[snap]).length).toBe(3);});
+ it('does not merge ambiguous repeated prompts or two turns claiming the same input',()=>{const u={...user,text,files:[]},t={...snap,userFiles:[]};expect(mergeChatItems([u,{...u,id:'m18',mid:18}],[echo,live],[t])).toHaveLength(4);expect(mergeChatItems([u],[echo,live],[t,{...t,id:'other'}])).toHaveLength(3);});
+ it('does not merge on matching words alone without a fresh snapshot or across a long time gap',()=>{const u={...user,text,files:[]};expect(mergeChatItems([u],[echo,live],[])).toHaveLength(3);expect(mergeChatItems([{...u,at:start+8_000}],[echo,live],[{...snap,userFiles:[]}])).toHaveLength(3);});
+ it('respects an explicit input receipt and keeps steered inputs reserved for their interruption markers',()=>{expect(ids(mergeChatItems([user],[echo,live],[{...snap,userText:'different',userMessageId:17}]))).toEqual(['m17','a']);expect(mergeChatItems([user],[echo,live],[{...snap,interruptions:[{messageId:17}]}])).toHaveLength(3);});
+});
+describe('compact progress above the composer',()=>{
+ it('shows actual latest prose even when legacy snapshots have only untimed commentary and numerous commands',()=>{expect(latestLiveProgress({...live,interim:['第一段','第二段',' '],activity:[{title:'bash',output:'do not surface raw output'}]})).toBe('第二段');expect(latestLiveProgress({...live,interim:[],activity:[{title:'bash',output:'not prose'}]})).toBe('');});
+ it('uses a genuine new commentary stream but not reasoning or an already interrupted message',()=>{expect(latestLiveProgress({...live,assistantMessages:[{phase:'commentary',status:'streaming',text:'正在检查。'}]})).toBe('正在检查。');for(const m of [{phase:'reasoning',status:'streaming'},{phase:'commentary',status:'interrupted'}])expect(latestLiveProgress({...live,assistantMessages:[{...m,text:'discard'}]})).toBe('核对完两篇。');});
+ it('yields to a final answer and disappears after the turn ends',()=>{for(const it of [{...live,live:false},{...live,text:'final'},{...live,assistantMessages:[{phase:'final_answer',status:'complete',text:'final'}]}])expect(latestLiveProgress(it)).toBe('');});
+});

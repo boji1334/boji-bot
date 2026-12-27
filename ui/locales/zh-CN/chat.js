@@ -1,11 +1,20 @@
 // chat · zh-CN（screens/chat.js：对话页、输入框、审批 / 提问卡片）
 export default {
+  resultTitle: "任务结果",
+  resultMissing: "这条结果已不在当前会话中。",
+  followup: {"queue":"排队","steer":"引导","wait":"当前回合未接收引导，消息将按队列顺序处理。"},
   attachments: {
     "add": "添加图片或文件",
     "preview": "待发送附件",
     "remove": "移除 {name}",
     "drop": "松开即可添加图片或文件",
     "uploading": "正在上传 {index}/{total} · {name}",
+    "uploadBatch": "正在上传附件 · 已确认 {done}/{total}",
+    "uploadConfirming": "文件已传完，正在确认",
+    "uploadStalled": "暂时没有上传进展",
+    "uploadRetrying": "正在重试上传 · 第 {count} 次",
+    "uploadEta": "约剩 {time}",
+    "connectionFailed": "实时连接已断开",
     "count": "每条消息最多添加 8 个附件",
     "size": "附件须非空，单个最大 10 MB",
     "total": "每条消息附件总量上限为 20 MB",

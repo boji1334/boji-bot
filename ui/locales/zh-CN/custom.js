@@ -1,7 +1,29 @@
 export default {
-  turnStatus: {"label": "当前回合", "sending": "正在发送，等待接收确认", "waitingFirst": "等待模型首条输出 · {d}", "streaming": "正在输出回复 · {d}", "waitingNext": "本轮处理中 · 等待下一步 · {d}", "waitingEnd": "回复已输出，等待回合结束", "endUncertain": "回复已输出 · 结束状态待确认", "uncertain": "暂无新进展 · 运行状态待确认", "reconnecting": "正在重新连接 · 当前状态待确认", "awaitingUser": "等待你的确认", "stopping": "正在停止", "quiet": "距上次进展 {d}，以服务端的新事件为准。", "noActiveCommand": "未收到有命令正在执行的报告。", "lastOperation": "最近操作：{step}（{state}）", "lastSeenRunning": "上次报告在运行"},
+  voice: {
+    loading: "正在加载本机语音模型",
+    start: "语音输入（中文或英文）",
+    requesting: "请允许使用麦克风",
+    recording: "听写中，可边说边改，回车或点发送",
+    transcribing: "正在转写",
+    stop: "结束听写",
+    permission: "请在浏览器中允许使用麦克风。",
+    device: "麦克风已断开或被占用，请重试。",
+    unsupported: "请使用支持本地听写的浏览器并通过 HTTPS 打开。",
+    empty: "没听清，请再说一次。",
+    error: "语音转写失败，请重试。",
+  },
+  pushSwitch: "手机通知",
+  desk: {"tabs": "会话标签", "context": "会话详情", "members": "成员", "files": "附件", "noFiles": "当前记录中没有附件", "running": "{count} 位成员正在执行", "chatInput": "随心输入，/ 使用命令，＋ 添加图片或文件", "groupInput": "随心输入，@ 提及机器人，＋ 添加图片或文件"},
+  turnStatus: {"label": "当前回合", "sending": "正在发送，等待接收确认", "waitingFirst": "等待模型首条输出", "streaming": "正在输出回复", "waitingNext": "本轮处理中", "nextStep": "等待下一步 · {d}", "waitingEnd": "回复已输出，等待回合结束", "endUncertain": "回复已输出 · 结束状态待确认", "uncertain": "暂无新进展 · 运行状态待确认", "reconnecting": "正在重新连接 · 当前状态待确认", "awaitingUser": "等待你的确认", "stopping": "正在停止", "quiet": "距上次进展 {d}，以服务端的新事件为准。", "noActiveCommand": "未收到有命令正在执行的报告。", "lastOperation": "最近操作：{step}（{state}）", "lastSeenRunning": "上次报告在运行"},
   drafts: {"label": "草稿", "attachments": "{count} 个附件", "skills": "{count} 个技能", "restoring": "正在恢复本机会话草稿…", "filesMissing": "部分附件未能从本机恢复，请移除后重新添加；文字草稿已保留。", "storageUnavailable": "本机草稿存储暂不可用，当前页面内仍保留文字和附件，请暂勿刷新。", "sendFailed": "上一条发送失败，备份已保留；当前新草稿不受影响。", "deliveryUncertain": "上一条发送状态待确认，备份已保留；请先核对会话记录。", "restore": "恢复到输入框"},
+  hostMemory: {label: "Mac mini 内存", disk: "启动盘", sampled: "采样于 {when}", stale: "上次采样于 {when} · 等待更新"},
   runtimeUpdate: {
+  installAll: "一键更新",
+  orcaGroups: "Orca 群聊与协作",
+  orcaWeb: "Orca 网页适配",
+  refreshAfter: "一键更新会同步构建 Orca 群聊和网页适配，验证通过后自动生效。",
+  awaitingWeb: "等待网页适配包",
+
   "title": "版本与更新",
   "subtitle": "Codex 执行引擎 · 当前 Mac mini",
   "current": "当前版本",
@@ -34,10 +56,10 @@ export default {
     "failed": "更新未完成"
   }
 },
-  filePreview: {"unsupported": "此文件的内容无法在线预览，可以下载查看。", "archive": "压缩包文件列表", "truncated": "此处仅展示部分内容。", "resize": "调整文档预览宽度", "title": "文档预览", "preview": "预览", "download": "下载", "empty": "文档内容为空", "tooLarge": "文档较大，请下载查看（预览上限 2 MiB）。"},
+  filePreview: {"officeText": "正文预览 · 不含原始排版和插图", "slide": "第 {n} 页", "officeLimit": "文档超出预览范围，请下载查看。", "sheet": "工作表", "previousPage": "上一页", "nextPage": "下一页", "sheetReadOnly": "只读预览 · 公式不重新计算。", "sheetTooLarge": "工作簿或工作表内容过大，请下载查看。", "unsupported": "此文件的内容无法在线预览，可以下载查看。", "archive": "压缩包文件列表", "truncated": "此处仅展示部分内容。", "resize": "调整文档预览宽度", "title": "文档预览", "preview": "预览", "download": "下载", "empty": "文档内容为空", "tooLarge": "文档较大，请下载查看（预览上限 2 MiB）。"},
   conversationWork: {"title": "当前会话任务", "quiet": "已有 {time} 没有新记录，当前执行状态待核实。", "noUpdates": "尚未收到本轮执行记录，收到后会直接显示在这里。"},
   history: {"records": "执行记录", "earlier": "加载更早的消息"},
-  gpu: {"searchShort":"搜索","paused":"已暂停刷新","pause":"暂停刷新","resume":"继续刷新","sortShort":"排序","processGpuUnavailable":"当前采样未提供单进程 GPU 利用率；— 表示未知，并非 0%。","view": "查看方式", "monitor": "GPU 看板", "terminal": "交互终端", "utilization": "利用率", "vram": "显存", "fan": "风扇", "trend": "GPU 利用率趋势", "trendPending": "正在收集趋势", "filterCard": "筛选 GPU {index} 的进程", "summary": "{count} 张显卡 · {processes} 个进程 · 已用 {memory} / {total}", "intro": "查看显卡负载与正在使用它的进程", "live": "实时更新", "connecting": "正在连接", "retrying": "正在重连", "stale": "数据暂未更新", "error": "连接中断", "unconfigured": "尚未配置服务器", "updated": "更新于 {time}", "firstSample": "等待首次采样", "refresh": "刷新 GPU 数据", "staleHint": "当前显示上次读数，已过去 {seconds} 秒；正在恢复更新。", "loadFailed": "读取失败，请重试。", "loadingHint": "正在读取 GPU 状态，后续打开将直接读取共享采样。", "noGpu": "该机器暂未检测到 NVIDIA 显卡。", "processes": "GPU 进程", "processHint": "点击进程查看完整命令与每张卡的显存占用。", "filter": "筛选显卡", "sort": "进程排序", "allGpu": "全部显卡", "sortMemory": "按显存排序", "sortCpu": "按 CPU 排序", "search": "搜索命令、用户或 PID", "process": "进程 / 用户", "ram": "系统内存", "command": "完整命令", "uptime": "已运行 {time}", "noMatch": "没有匹配的进程。", "noProcesses": "当前没有进程使用显卡。", "source": "每 3 秒采样 · NVIDIA 驱动"},
+  gpu: {"botsOnly":"仅看 Bot", "botMemory":"Bot 显存占用", "sampleUnavailable": "采样异常", "sortDevice": "按设备排序", "processMemory": "内存占用","rawHistory":"GPU {index} 近 6 分钟利用率，每 30 秒取平均值。展开或收起原始采样曲线","processShort": "进程", "entries": "{count} 条", "user": "用户", "device": "设备", "type": "类型", "hostMemory": "主存", "commandLabel": "启动命令", "compute": "计算", "graphics": "图形","overview": "设备概览", "sixMinutes": "近 6 分钟", "sixMinutePeak": "近 6 分钟峰值 {value}", "memoryUsage": "显存用量", "temp": "温度", "power": "功耗","keepScreenOn": "保持亮屏", "screenOn": "亮屏已开启", "screenDenied": "亮屏受限 · 重试","searchShort":"搜索","paused":"已暂停刷新","pause":"暂停刷新","resume":"继续刷新","sortShort":"排序","processGpuUnavailable":"当前采样未提供单进程 GPU 利用率；— 表示未知，并非 0%。","view": "查看方式", "monitor": "GPU 看板", "terminal": "交互终端", "utilization": "利用率", "vram": "显存", "fan": "风扇", "trend": "GPU 利用率趋势", "trendPending": "正在收集趋势", "filterCard": "筛选 GPU {index} 的进程", "summary": "{count} 张显卡 · {processes} 个进程 · 已用 {memory} / {total}", "intro": "查看显卡负载与正在使用它的进程", "live": "实时更新", "connecting": "正在连接", "retrying": "正在重连", "stale": "数据暂未更新", "error": "连接中断", "unconfigured": "尚未配置服务器", "updated": "更新于 {time}", "firstSample": "等待首次采样", "refresh": "刷新 GPU 数据", "staleHint": "当前显示上次读数，已过去 {seconds} 秒；正在恢复更新。", "loadFailed": "读取失败，请重试。", "loadingHint": "正在读取 GPU 状态，后续打开将直接读取共享采样。", "noGpu": "该机器暂未检测到 NVIDIA 显卡。", "processes": "GPU 进程", "processHint": "点击进程查看完整命令与每张卡的显存占用。", "filter": "筛选显卡", "sort": "进程排序", "allGpu": "全部显卡", "sortMemory": "按显存排序", "sortCpu": "按 CPU 排序", "ownAccount": "本账号", "search": "搜索 Bot、命令、用户或 PID", "process": "进程 / 用户", "ram": "系统内存", "command": "完整命令", "uptime": "已运行 {time}", "noMatch": "没有匹配的进程。", "noProcesses": "当前没有进程使用显卡。", "source": "每 3 秒采样 · NVIDIA 驱动"},
   progress: {"background": "任务执行中", "records": "后台执行记录", "operationAt": "最近操作 {time}", "updatedAt": "更新于 {time}", "noReport": "尚无进展报告，可展开查看执行记录。", "noRecords": "暂无执行记录。", "refreshFailed": "记录更新失败，当前保留上次内容。"},
   terminal: {"title": "远程算力终端", "connecting": "连接中", "connected": "已连接", "retrying": "正在重连", "closed": "会话已结束", "error": "连接失败，请重新连接", "unconfigured": "尚未配置服务器", "reconnect": "重新连接并打开 nvtop", "fullscreen": "全屏终端", "keyboard": "点击终端后可直接输入，退出 nvtop 后可继续使用命令行", "F2": "设置", "F6": "排序", "F9": "进程操作", "F10": "退出", "F12": "保存设置"},
   sync: { deliveryUnknown: "发送确认中断，正在核对会话记录；请先确认消息是否已送达。", reconnecting: "正在恢复实时更新 · 第 {count} 次" },

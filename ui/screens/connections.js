@@ -505,7 +505,7 @@ function AccessPanel({ accountKey, channel, onChanged }) {
  * 卸载时取消：用户关了弹窗，这次登录就作废。
  */
 function WeixinScan({ accountKey, onConfirmed }) {
-  const [login, setLogin] = useState({ state: "fetching" });
+  const [login, setLogin] = useState(/** @type {{state: string, message?: string, qrDataUrl?: string}} */ ({ state: "fetching" }));
   const [verifyCode, setVerifyCode] = useState("");
   const base = accountUrl(accountKey, "/weixin");
   const start = () => {
@@ -549,7 +549,7 @@ function WeixinScan({ accountKey, onConfirmed }) {
 
 /** 飞书、Telegram、Slack、Discord：先照步骤拿到凭据，再填进来连上。已保存的留空表示不改；凭据不对的错误直接写在表单里 */
 function CredentialForm({ accountKey, channel, st, onSaved }) {
-  const [values, setValues] = useState({});
+  const [values, setValues] = useState(/** @type {Record<string, string>} */ ({}));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const feishu = channel === "feishu";

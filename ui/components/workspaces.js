@@ -15,7 +15,7 @@ export function WorkspaceBar({ botId, busy=false, onActive }) {
 }
 function WorkspaceDialog({botId,busy,onClose,onChanged}){
   const [workspaces,setWorkspaces]=useState([]),[devices,setDevices]=useState([]),[view,setView]=useState('list'),[working,setWorking]=useState(false),[error,setError]=useState('');
-  const [deviceId,setDeviceId]=useState('server'),[listing,setListing]=useState(null),[directory,setDirectory]=useState(''),[root,setRoot]=useState(''),[name,setName]=useState(''),[permission,setPermission]=useState('');
+  const [deviceId,setDeviceId]=useState('server'),[listing,setListing]=useState(null),[directory,setDirectory]=useState(''),[root,setRoot]=useState(''),[name,setName]=useState(''),[permission,setPermission]=useState('workspace');
   const [pair,setPair]=useState(null),[pairName,setPairName]=useState(''),[ssh,setSsh]=useState({name:'',host:'',port:22,username:'',nodePath:'node',password:'',privateKey:'',passphrase:''}),[fp,setFp]=useState(''),[verified,setVerified]=useState(false),[keyAuth,setKeyAuth]=useState(false);
   const [editing,setEditing]=useState(null);
   const workingRef=useRef(false); workingRef.current=working;
@@ -26,7 +26,7 @@ function WorkspaceDialog({botId,busy,onClose,onChanged}){
   const run=async fn=>{setWorking(true);setError('');try{await fn();}catch(e){setError(e.message);}finally{setWorking(false);}};
   const go=v=>{setError('');setView(v);};
   const browse=async(id,p='')=>run(async()=>{const data=await api(`/devices/${encodeURIComponent(id)}/browse${p?'?path='+encodeURIComponent(p):''}`);setListing(data);setDirectory(data.path);});
-  const startAdd=()=>{setDeviceId('server');setListing(null);setDirectory('');setRoot('');setName('');setPermission('');go('browse');browse('server');};
+  const startAdd=()=>{setDeviceId('server');setListing(null);setDirectory('');setRoot('');setName('');setPermission('workspace');go('browse');browse('server');};
   const save=()=>run(async()=>{if(!await confirmPermission(permission))return;const result=await api(base,{method:'POST',body:{name,root,deviceId,permission}});await load();try{await api(base+'/'+result.workspace.id+'/activate',{method:'POST',body:{}});}catch(e){setError(e.message);go('list');throw e;}await load();onChanged();go('list');});
   const changeMode=p=>run(async()=>{if(!await confirmPermission(p))return;await api(base+'/'+editing.id,{method:'PUT',body:{permission:p}});await load();onChanged();go('list');});
   const revoke=d=>run(async()=>{if(!await confirmSheet({title:t('workspaces.revoke'),body:t('workspaces.revokeConfirm',{name:d.name}),confirmLabel:t('workspaces.revoke'),danger:true}))return;await api('/devices/'+d.id,{method:'DELETE'});await load();onChanged();});

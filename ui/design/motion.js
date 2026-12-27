@@ -2,12 +2,12 @@
 // 时长只在 tokens/motion.css 里定义一次，JS 用 ms("--dur-base") 读，不要再写死毫秒数。
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 
-const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+export const motionPreference = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)");
 
 /** 减少或关闭了动画：<html data-motion>（lib/prefs.js 解析设置 › 外观 › 动画）不是 full；没有这个属性时看系统 */
 export const reducedMotion = () => {
-  const m = document.documentElement.dataset.motion;
-  return m ? m !== "full" : mq.matches;
+  const m = document.documentElement?.dataset.motion;
+  return m ? m !== "full" : !!motionPreference?.matches;
 };
 
 /** "--dur-base" → 180；token 不存在或不是时长时返回 fallback */

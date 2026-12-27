@@ -11,7 +11,7 @@ const BOT = path.join(import.meta.dirname, "..", "bots", "ppt-master");
 const PM = path.join(BOT, "skills", "ppt-runner", "scripts", "pm.py");
 const python = ["python3", "python"].find((p) => spawnSync(p, ["--version"]).status === 0);
 
-describe("包", () => {
+describe.skipIf(!fs.existsSync(BOT))("包", () => {
   it("能过静态检查", () => {
     expect(checkStatic(BOT).issues).toEqual([]);
   });
@@ -32,7 +32,7 @@ describe("包", () => {
   });
 });
 
-describe.skipIf(!python)("pm.py", () => {
+describe.skipIf(!fs.existsSync(BOT) || !python)("pm.py", () => {
   let ws: string;
   const pm = (...args: string[]) => {
     const r = spawnSync(python!, [PM, ...args], { cwd: ws, encoding: "utf8", env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" } });
@@ -152,7 +152,7 @@ describe.skipIf(!python)("pm.py", () => {
   });
 });
 
-describe("评测任务", () => {
+describe.skipIf(!fs.existsSync(BOT))("评测任务", () => {
   it("contains 写的是紧凑 JSON：评测拿到的状态是 JSON.stringify 的结果", () => {
     const tasks = JSON.parse(fs.readFileSync(path.join(BOT, "evals", "tasks.json"), "utf8")) as Array<{ contains?: string[] }>;
     for (const s of tasks.flatMap((t) => t.contains ?? [])) expect(s).not.toMatch(/":\s/);

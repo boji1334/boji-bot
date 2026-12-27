@@ -4,6 +4,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { gatewayModelInfo } from "../src/account/model-info.js";
 import { loadConfig, REASONING_EFFORTS } from "../src/config.js";
+import { Store, groupPeer } from "../src/store/db.js";
 import { UnsupportedReasoningEffort, wireReasoningEffort } from "../src/llm/effort.js";
 import { OpenAICompatClient } from "../src/llm/client.js";
 import { AgentHost, modelLimits, providerFor, providerProfiles, type ModelRoute } from "../src/agent/host.js";
@@ -11,6 +12,39 @@ import { AgentHost, modelLimits, providerFor, providerProfiles, type ModelRoute 
 const route: ModelRoute = { model: "gpt-6.1-sol", provider: "magpie", api: "openai-completions", reasoning: true, limits: modelLimits("gpt-6.1-sol") };
 
 describe("reasoning effort: UI choice is persisted and explicit wire levels are never clamped", () => {
+  it("keeps Persistent scoped to one chat, member and provider across restarts", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "amb-persistent-"));
+    const file = path.join(dir, "test.db");
+    const model = "custom-a/gpt-6.3-astra";
+    let store = new Store(file);
+    try {
+      for (const id of ["a", "b"]) store.createBot({ id, name: id, defaultModel: model });
+      const dm = store.ensureConversation("a", "web", "console", "dm").id;
+      const member = (bot: string) => store.ensureConversation(bot, "web", groupPeer("g"), "g", "group").id;
+      const first = member("a"), second = member("b");
+      store.setConversationEffort(first, model, "high");
+      store.setConversationPersistent(first, model, true);
+      store.close();
+      store = new Store(file);
+      expect(store.conversationPersistent(first, model)).toBe(true);
+      expect(store.conversationPersistent(first, "custom-b/gpt-6.3-astra")).toBe(false);
+      expect(store.conversationPersistent(second, model)).toBe(false);
+      expect(store.conversationPersistent(dm, model)).toBe(false);
+      store.setConversationPersistent(dm, model, true);
+      const host = new AgentHost({store, effort: () => "ultra", serviceTier: async () => "priority"} as any);
+      vi.spyOn(host, "engine", "get").mockReturnValue("codex");
+      const send = vi.spyOn(host.control, "send").mockResolvedValue({});
+      for (const conv of [first, dm, second, first]) {
+        await (host as any).useRoute("fixture", { ...route, model, effortLevels: ["high", "max"] }, conv);
+        store.setConversationPersistent(conv, model, false);
+      }
+      expect(send.mock.calls.map(([, args]) => args.effort)).toEqual(["persistent", "persistent", "max", "high"]);
+      expect(send.mock.calls.every(([, args]) => args.serviceTier === "priority")).toBe(true);
+    } finally {
+      store.close();
+      fs.rmSync(dir, {recursive: true, force: true});
+    }
+  });
   it.each(REASONING_EFFORTS)("config reload and plain chat payload: %s", async (effort) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "amb-effort-"));
     try {

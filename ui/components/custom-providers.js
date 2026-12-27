@@ -69,13 +69,13 @@ export function CustomProviderForm({ provider, onSaved }) {
   </form>`;
 }
 
-export function CustomProvidersPane({ onChanged, managed = true }) {
+export function CustomProvidersPane({ onChanged, models, managed = true }) {
   const [providers, setProviders] = useState(null);
   const [editing, setEditing] = useState(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const changed = async (data) => { setProviders(data.providers); setCustomSources(data.providers); setEditing(null); setError(""); await onChanged?.(); };
-  useEffect(() => { let active = true; api("/custom-providers").then((d) => { if (active) { setProviders(d.providers); setCustomSources(d.providers); } }).catch((e) => { if (active) setError(e.message); }); return () => { active = false; }; }, []);
+  useEffect(() => { let active = true; api("/custom-providers").then((d) => { if (active) { setProviders(d.providers); setCustomSources(d.providers); } }).catch((e) => { if (active) setError(e.message); }); return () => { active = false; }; }, [models]);
   const remove = async (provider) => {
     if (busy || !(await confirmSheet({ title: t("custom.remove"), body: t("custom.removeHint", { name: provider.name }), confirmLabel: t("custom.remove"), danger: true }))) return;
     setBusy(true);

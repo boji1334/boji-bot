@@ -54,6 +54,42 @@ function setup(judge: () => Promise<string> = async () => COMPACT) {
   };
 }
 
+describe("full access approval bridge", () => {
+  it.each(["console", "group:team", "rule-live", "task-live"])("allows commands and waits for user choices in %s", async (sessionId) => {
+    const { store, mgr } = setup();
+    store.updateBot("b", { settings: { ...store.getBot("b")!.settings, permission: "full" } });
+    const background = sessionId.endsWith("-live");
+    const conv = sessionId === "console"
+      ? store.ensureConversation("b", "web", "console")
+      : store.ensureConversation("b", "web", "group:team", "", "group");
+    if (!background) store.setAgentSession(conv.id, "b", sessionId);
+    const owner = { conversationId: conv.id, runId: "run" };
+    let stopped = false;
+    mgr.tasks = {
+      nativeSessionConfig: () => stopped ? { error: "stopped" } : { kind: "rule", permission: "danger-full-access" },
+      taskOfSession: () => sessionId === "task-live" ? { ...owner, taskId: "task" } : undefined,
+      ruleOfSession: () => sessionId === "rule-live" ? { ...owner, ruleId: "rule", mode: "act" } : undefined,
+    } as any;
+    const ask = (request: object) => (mgr as any).ask({ botId: "b", sessionId, ...request });
+    try {
+      const command = { kind: "approval", toolName: "bash", reason: "pwd && echo ok >> journal.md" };
+      expect(await (mgr as any).wait(await ask(command))).toMatchObject({ outcome: "allowed-once" });
+      expect(mgr.approvals.pendingAll()).toEqual([]);
+      const { id } = await ask({ kind: "question", questions: [{ id: "q", question: "Which?", options: [{ label: "A" }, { label: "B" }] }] });
+      expect(mgr.approvals.pendingAll()).toMatchObject([{ id, kind: "question", conversationId: conv.id }]);
+      expect(mgr.approvals.answerText(id, "2", "web")).toBe(true);
+      expect(await (mgr as any).wait({ id })).toMatchObject({ answer: { answers: [{ selected: ["B"] }] } });
+      if (background) {
+        stopped = true;
+        expect(await (mgr as any).wait(await ask(command))).toMatchObject({ outcome: "rejected" });
+      }
+    } finally {
+      await mgr.stop();
+      store.close();
+    }
+  });
+});
+
 /** 第一回合结束、管家判定"压缩"、插件来取判定：此后 DSH 在压缩 S1，下一回合要等它回报 */
 async function compacting(s: ReturnType<typeof setup>) {
   await s.turn();

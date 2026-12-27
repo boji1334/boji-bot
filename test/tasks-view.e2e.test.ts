@@ -100,6 +100,81 @@ describe("任务视图的接口", () => {
     expect((await api(`/tasks/${done}/open`, { method: "POST", body: {} })).status).toBe(400);
   });
 
+  it("长任务详情和导出保留第 500 轮之后的进度，同一毫秒按写入顺序排列", async () => {
+    const id = task("长任务", "done");
+    const { queuedAt, sessionId } = app.store.latestRun(id)!;
+    const step = { title: "核对最新结果", status: "ok", summary: "第 502 轮" };
+    try {
+      for (let i = 1; i <= 501; i++) {
+        const run = app.store.insertRun({ id: "history-" + i, botId: "default", taskId: id, sessionId, cause: "continue", queuedAt });
+        app.store.updateRun(run.id, { state: "ended", outcome: "done", activity: i === 501 ? JSON.stringify([step]) : "" });
+      }
+      app.store.updateRun("history-1", { activity: "{" });
+      app.store.updateRun("history-2", { activity: "{}" });
+      const { data } = await api(`/tasks/${id}`);
+      expect(data.task.runs).toBe(502);
+      expect(data.runs).toHaveLength(502);
+      expect(data.runs.slice(0, 3).map((r: any) => r.steps)).toEqual([0, 0, 0]);
+      expect(data.runs.at(-1)).toMatchObject({ id: "history-501", steps: 1 });
+      expect(data.runs.at(-1)).not.toHaveProperty("activity");
+      expect(data.runs.at(-1)).not.toHaveProperty("ordinal");
+      expect((await api(`/tasks/${id}/runs/history-501/activity`)).data.steps).toEqual([step]);
+      expect((await api(`/tasks/${working}/runs/history-501/activity`)).status).toBe(404);
+      const file = await fetch(`${base}/amb/api/tasks/${id}/export`);
+      expect(await file.text()).toContain(step.summary);
+      app.store.updateRun("history-501", { activity: "[]" });
+      expect((await api(`/tasks/${id}`)).data.runs.at(-1).steps).toBe(0);
+    } finally {
+      await app.tasks.deleteTask(id, "web");
+    }
+  });
+
+  it("绑定同群总目标时校验来源和原运行，重试只恢复一次", async () => {
+    const group = app.store.createGroup("协同", ["default"]).id;
+    const conv = app.store.ensureConversation("default", "web", `group:${group}`, "协同", "group");
+    const source = app.store.addMessage(conv.peerId, "user", "未达标继续，周末多方案并行");
+    const owner = app.tasks.create({ botId: "default", conversationId: conv.id, title: "监督", brief: "接收回执" }).task!;
+    const lastRunId = app.store.latestRun(owner.id)!.id;
+    app.store.updateRun(lastRunId, { state: "ended", outcome: "done", endedAt: Date.now() });
+    app.store.updateTask(owner.id, { endedAt: Date.now(), endReason: "done" });
+    const post = (body: object) => api(`/tasks/${owner.id}/group-goal`, { method: "POST", body });
+    const body = { source, lastRunId, objective: "四卡多方案并行，验收后结束" };
+    expect((await post({ ...body, source: app.store.getTask(done)!.originMessageId })).status).toBe(400);
+    expect((await post({ ...body, lastRunId: "stale" })).status).toBe(409);
+    expect((await post(body)).data.goal).toMatchObject({ source, objective: body.objective });
+    expect((await api(`/tasks/${owner.id}`)).data.goal).toMatchObject({ source, objective: body.objective });
+    const route = `/groups/${group}/collaboration`;
+    expect((await api(route)).data.work.items).toBeUndefined();
+    const detail = (await api(route + "?work=detail")).data.work;
+    expect(detail.items).toMatchObject([{ id: owner.id, goal: { source, objective: body.objective } }]);
+    expect(detail.items[0]).not.toHaveProperty("brief");
+    expect((await post(body)).status).toBe(409);
+    expect(app.store.listRuns({ taskId: owner.id })).toHaveLength(2);
+    await app.tasks.stopTask(owner.id, "web");
+  });
+
+  it("后台设置校验并发数和版本，暂停队列不点亮执行灯", async () => {
+    const bot = app.store.createBot({ id: "bg-slots", name: "调度" });
+    const group = app.store.createGroup("后台状态", [bot.id]).id;
+    const conv = app.store.ensureConversation(bot.id, "web", `group:${group}`, "后台状态", "group");
+    const put = (body: object) => api(`/bots/${bot.id}/settings`, { method: "PUT", body });
+    for (const taskSlots of [0, 9, 1.5, "2"]) expect((await put({ taskSlots })).status).toBe(400);
+    expect((await put({ taskSlots: 3, backgroundRevision: bot.updatedAt })).data.settings.taskSlots).toBe(3);
+    const task = app.tasks.create({ botId: bot.id, conversationId: conv.id, title: "回执", brief: "核对" }).task!;
+    expect((await put({ paused: true })).data.settings).toMatchObject({ paused: true, taskSlots: 3 });
+    expect((await put({ paused: false, backgroundRevision: -1 })).status).toBe(409);
+    const agent = (await api("/agent")).data;
+    expect(agent.background[bot.id]).toBeUndefined();
+    expect(agent.backgroundQueued[bot.id]).toBe(1);
+    expect(agent.backgroundLimit).toBeGreaterThan(0);
+    const status = async () => (await api(`/groups/${group}/collaboration?work=detail`)).data.work;
+    expect(await status()).toMatchObject({ tasks: { paused: 1, working: 0, queued: 0 }, items: [{ state: "paused" }] });
+    expect((await put({ taskSlots: 1 })).data.settings).toMatchObject({ paused: true, taskSlots: 1 });
+    expect((await put({ paused: false })).data.settings.paused).toBe(false);
+    expect((await status()).tasks.queued).toBe(1);
+    await app.tasks.stopTask(task.id, "web");
+  });
+
   it("POST /tasks/:id/budget：{budgetUsd} 改成多少、{addUsd} 加多少；停在预算上的接着排；金额不对、停了的 400", async () => {
     expect((await api(`/tasks/${working}/budget`, { method: "POST", body: { budgetUsd: 3 } })).data.task).toMatchObject({ budgetUsd: 3 });
     expect((await api(`/tasks/${working}/budget`, { method: "POST", body: { addUsd: 1.5 } })).data.task).toMatchObject({ budgetUsd: 4.5 });

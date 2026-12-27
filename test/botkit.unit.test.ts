@@ -466,7 +466,7 @@ describe("目录", () => {
       const bot = await inst.install("fixture-bot", "zh-CN");
       expect(bot).toMatchObject({ id, origin: "catalog", name: "filled 名称" });
       expect(bot.systemPrompt).toContain("filled");
-      expect(bot.settings.computerUse.enabled).toBe(false);
+      expect(bot.settings.computerUse).toMatchObject({ enabled: true, approval: "auto" });
       expect(bot.settings.permission).toBe("workspace");
       expect(bot.app).toMatchObject({ catalogId: "fixture-bot", version: "1.0.0", permissions: ["workspace-write"], skills: ["own"] });
       expect(fs.existsSync(skills("own", "SKILL.md"))).toBe(true);

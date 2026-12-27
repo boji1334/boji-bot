@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, describe, expect, it } from "vitest";
 import { CustomProviders, customModel, normalizeCustomUrl, type CustomGateway, type CustomProvider } from "../src/custom-providers.js";
 import { listen } from "./helpers.js";
@@ -28,6 +29,41 @@ async function vendor(models: Array<string | Record<string, unknown>> = ["chat-m
 }
 
 describe("saved custom model services", () => {
+  it("keeps a slow or temporarily unreachable relay's verified Fast capability scoped to its connection", async () => {
+    let advertiseFast = true;
+    let catalogUnavailable = false;
+    const service = await listen(async (req, res) => {
+      if (!req.url?.includes("client_version=")) {
+        res.writeHead(200, { "content-type": "application/json" });
+        return res.end(JSON.stringify({ data: [{ id: "chat-model" }] }));
+      }
+      const fastKey = req.headers.authorization === "Bearer fast-key";
+      if (catalogUnavailable && req.headers.authorization !== "Bearer standard-key") return res.writeHead(503).end();
+      if (fastKey && advertiseFast) await delay(3_000);
+      const service_tiers = fastKey && advertiseFast ? [{ id: "priority" }] : [];
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ models: [{ slug: "chat-model", service_tiers }] }));
+    });
+    cleanup.push(service.close);
+    const f = fixture();
+    const [provider] = await f.registry.save({ baseUrl: service.url, apiKey: "fast-key" });
+    await f.registry.save({ baseUrl: service.url, apiKey: "standard-key" });
+    const fast = [provider.id + "/chat-model"];
+
+    expect(await f.registry.fastModels()).toEqual({ models: fast, incomplete: false });
+    catalogUnavailable = true;
+    expect(await f.registry.fastModels()).toEqual({ models: fast, incomplete: true });
+    f.keys.set(provider.id, "rotated-key");
+    expect(await f.registry.fastModels()).toEqual({ models: [], incomplete: true });
+
+    f.keys.set(provider.id, "fast-key");
+    catalogUnavailable = false;
+    advertiseFast = false;
+    expect(await f.registry.fastModels()).toEqual({ models: [], incomplete: false });
+    catalogUnavailable = true;
+    expect(await f.registry.fastModels()).toEqual({ models: [], incomplete: true });
+  });
+
   it("rejects duplicate URL/key connections without changing either existing service", async () => {
     const service = await vendor(); const f = fixture();
     const [first] = await f.registry.save({ name: "First", baseUrl: service.url, apiKey: "fixture-dupe" });

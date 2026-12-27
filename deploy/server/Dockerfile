@@ -16,8 +16,9 @@ COPY tsconfig.json tsconfig.build.json ./
 COPY src ./src
 COPY electron ./electron
 COPY ui ./ui
-COPY scripts/build-web.mjs ./scripts/
-RUN npx tsc -p tsconfig.build.json && node scripts/build-web.mjs
+COPY scripts/build-web.mjs scripts/prepare-sensevoice.mjs ./scripts/
+RUN apt-get update && apt-get install -y --no-install-recommends bzip2 && rm -rf /var/lib/apt/lists/* \
+    && npx tsc -p tsconfig.build.json && node scripts/build-web.mjs
 
 FROM node:24-bookworm-slim AS dsh
 WORKDIR /app
@@ -39,6 +40,7 @@ ENV NODE_ENV=production \
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean --force
 COPY --from=build /app/dist ./dist
+COPY vendor/orca-groups ./vendor/orca-groups
 COPY ui ./ui
 COPY --from=build /app/build/web-ui/ ./ui/
 COPY assets ./assets
@@ -48,15 +50,15 @@ COPY dsh-runtime/package.json dsh-runtime/package-lock.json ./dsh-runtime/
 COPY dsh-runtime/plugins ./dsh-runtime/plugins
 COPY connector ./connector
 # Pinned native Codex; user API remains behind the loopback model bridge.
-ARG CODEX_VERSION=0.167.0
-RUN node --input-type=module -e 'import fs from "node:fs";import path from "node:path";import {execFileSync} from "node:child_process";import {ensureNativeCodex,CODEX_VERSION} from "./connector/codex-install.mjs";const bin=await ensureNativeCodex({env:{...process.env,PATH:""},stateDir:"/opt/boji-native"});fs.accessSync(path.join(path.dirname(bin),"codex-code-mode-host"),fs.constants.X_OK);fs.symlinkSync(bin,"/usr/local/bin/codex");console.log(execFileSync(bin,["--version"],{encoding:"utf8"}))' && npm cache clean --force
+RUN node --input-type=module -e 'import fs from "node:fs";import path from "node:path";import {execFileSync} from "node:child_process";import {ensureNativeCodex} from "./connector/codex-install.mjs";const bin=await ensureNativeCodex({env:{...process.env,PATH:""},stateDir:"/opt/boji-native"});fs.accessSync(path.join(path.dirname(bin),"codex-code-mode-host"),fs.constants.X_OK);fs.symlinkSync(bin,"/usr/local/bin/codex");console.log(execFileSync(bin,["--version"],{encoding:"utf8"}))' && npm cache clean --force
 COPY LICENSE THIRD_PARTY_NOTICES*.md ./
 COPY LICENSES ./LICENSES
 # Source archives can carry private directory modes from their extraction host.
 # Keep application files root-owned while granting the runtime user read/search access.
-RUN chmod -R a+rX /app/ui /app/assets /app/dsh-runtime/plugins /app/connector /opt/boji-native \
+RUN chmod -R a+rX /app/ui /app/assets /app/dsh-runtime/plugins /app/connector /app/vendor/orca-groups /opt/boji-native \
     && mkdir -p /data && chown node:node /data
 USER node
+RUN node --input-type=module -e 'import "./dist/src/core/orca-group.js"; import "./connector/codex-runtime.mjs"'
 # Check nested assets as the actual runtime user, not just the top-level HTML/JS.
 RUN node --input-type=module -e 'import fs from "node:fs";import path from "node:path";function check(p){for(const e of fs.readdirSync(p,{withFileTypes:true})){const f=path.join(p,e.name);if(e.isDirectory())check(f);else fs.accessSync(f,fs.constants.R_OK)}};["/app/ui","/app/assets","/app/dsh-runtime/plugins"].forEach(check)'
 RUN codex --version

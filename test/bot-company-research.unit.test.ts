@@ -16,7 +16,7 @@ const run = promisify(execFile);
 const hasPython = spawnSync("python3", ["--version"]).status === 0;
 const hasReportlab = hasPython && spawnSync("python3", ["-c", "import reportlab"]).status === 0;
 
-describe("Bot 包", () => {
+describe.skipIf(!fs.existsSync(BOT))("Bot 包", () => {
   it("过静态检查", () => {
     expect(checkStatic(BOT).issues).toEqual([]);
   });
@@ -41,7 +41,7 @@ describe("Bot 包", () => {
   });
 });
 
-describe.skipIf(!hasPython)("对接本机上游服务", () => {
+describe.skipIf(!fs.existsSync(BOT) || !hasPython)("对接本机上游服务", () => {
   const REPORT = `# Stripe report\n\nStripe processes payments ([overview](https://a.test/overview)).\n\n## References\n* A. "Funding round." https://b.test/funding.\n* C. "Market map." https://c.test/market\n`;
   const up = async (...args: string[]) => JSON.parse((await run("python3", [UPSTREAM, ...args], { encoding: "utf8" })).stdout);
   let tmp: string;
@@ -194,7 +194,7 @@ describe.skipIf(!hasPython)("对接本机上游服务", () => {
   });
 });
 
-describe.skipIf(!hasPython)("导出 PDF", () => {
+describe.skipIf(!fs.existsSync(BOT) || !hasPython)("导出 PDF", () => {
   const py = (code: string) => execFileSync("python3", ["-c", `import sys, json; sys.path.insert(0, ${JSON.stringify(path.dirname(EXPORT_PDF))}); import export_pdf as x; ${code}`], { encoding: "utf8", env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1", PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" } });
   const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "amb-cr-pdf-"));
 

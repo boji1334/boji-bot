@@ -1,3 +1,5 @@
+import { CollaborationStore } from "./collaboration.js";
+import { bareModel } from "../modelflare.js";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -44,13 +46,21 @@ export interface Conversation {
   updatedAt: number;
 }
 
+export type GroupReplyMode = { kind: "bot"; botId: string } | { kind: "all" } | { kind: "mentions" };
+export type GroupPeerEvent =
+  | { kind: "asked" | "told"; from: string; to: string }
+  | { kind: "answersQueued" | "answers"; reader: string; peers: string[] }
+  | { kind: "paused"; count: number };
+
 /** 应用内群聊（core/groups.ts）。members：机器人 id，按加入的顺序 */
 export interface BotGroup {
   id: string;
   name: string;
   members: string[];
-  /** 上一个回答的机器人：没 @ 时由它接着答 */
+  /** Rooms without a setting follow the current or most recent speaker. */
+  replyMode?: GroupReplyMode;
   lastBot: string;
+  collaborationEnabled: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -73,11 +83,15 @@ export interface ChannelAccount {
 }
 
 export interface Message {
+  groupPeerEvent?: GroupPeerEvent;
   id: number;
   conversationId: string;
   role: "system" | "user" | "assistant";
   content: string;
   createdAt: number;
+  editedAt?: number;
+  /** Original console text, before attachment paths were added for the model. */
+  inputText?: string;
   /** 代理回合的活动记录有几步（内容按需用 getActivity 取） */
   steps?: number;
   /** 模型在回合中间说的话（按说的顺序），显示在 content 前面 */
@@ -86,10 +100,17 @@ export interface Message {
   interruptions?: ReplyInterruption[];
   /** 这条回复交付的文件（真实路径） */
   files?: string[];
+  /** Routed explicitly, outside ordinary group turns. */
+  groupCollaborationId?: string;
 }
 
 /** 一条助手消息除了正文之外的东西：回合中间说的话、交付的文件 */
 export interface MessageExtra {
+  groupPeerEvent?: GroupPeerEvent;
+  inputText?: string;
+  replyToId?: number;
+  groupSourceId?: number;
+  groupCollaborationId?: string;
   interim?: string[];
   /** Accepted inputs anchored within this reply, rather than before the whole turn. */
   interruptions?: ReplyInterruption[];
@@ -269,7 +290,13 @@ export interface OutboxRow {
  * Report 是代理经 task_report 报来的状态：message 是给用户的一句话，summary 只给内部看。
  */
 export type ReportState = "progress" | "needs_you" | "done" | "failed";
+export interface CollaborationReceipt {
+  kind: "plan" | "result" | "continue" | "complete" | "pause";
+  action: string;
+  verification: string;
+}
 export interface TaskReport {
+  handoff?: CollaborationReceipt;
   state: ReportState;
   summary: string;
   message?: string;
@@ -346,6 +373,7 @@ export interface RunRow {
   startedAt: number;
   endedAt: number;
 }
+type RunSummary = Pick<RunRow, "id" | "cause" | "state" | "outcome" | "error" | "costUsd" | "queuedAt" | "startedAt" | "endedAt"> & { steps: number };
 export type InputKind = "brief" | "answer" | "followup" | "note" | "recovery" | "nudge" | "schedule";
 /** 宿主欠会话的一条输入：交给 DSH 时记下收件 id（delivered），会话里出现这条用户消息时记下 taken；重启后没 taken 的再交一次 */
 export interface RunInputRow {
@@ -491,6 +519,10 @@ function parseAppRef(raw: unknown): BotAppRef | null {
   }
 }
 
+// 旧记录可能是空串或无效的 JSON。查询和索引共用同一表达式。
+const RUN_STEPS = "CASE WHEN json_valid(activity) THEN json_array_length(activity) ELSE 0 END";
+const RUN_FIELDS = `id, bot_id, task_id, rule_id, rule_version, mode, session_id, cause, state, outcome, report, would,
+  '' AS activity, tokens_in, tokens_out, cost_usd, error, delivery, permission, queued_at, started_at, ended_at`;
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS bots (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, system_prompt TEXT NOT NULL DEFAULT '',
@@ -506,6 +538,18 @@ CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id TEXT NOT NULL, role TEXT NOT NULL,
   content TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS msg_conv ON messages(conversation_id, id);
+CREATE TABLE IF NOT EXISTS conversation_efforts (
+  conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  model TEXT NOT NULL, effort TEXT NOT NULL, PRIMARY KEY(conversation_id,model));
+CREATE TABLE IF NOT EXISTS conversation_fast_models (
+  conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  model TEXT NOT NULL, PRIMARY KEY(conversation_id, model));
+CREATE TABLE IF NOT EXISTS conversation_persistent_models (
+  conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  model TEXT NOT NULL, PRIMARY KEY(conversation_id, model));
+CREATE TABLE IF NOT EXISTS group_reply_models (
+  message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+  model TEXT NOT NULL, effort TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS weixin_accounts (
   bot_id TEXT PRIMARY KEY, bot_token TEXT NOT NULL, ilink_bot_id TEXT NOT NULL, base_url TEXT NOT NULL,
   owner_user_id TEXT NOT NULL DEFAULT '', cursor TEXT NOT NULL DEFAULT '', paused_until INTEGER NOT NULL DEFAULT 0,
@@ -571,6 +615,10 @@ CREATE TABLE IF NOT EXISTS runs (
   queued_at INTEGER NOT NULL, started_at INTEGER NOT NULL DEFAULT 0, ended_at INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS runs_live ON runs(state, queued_at);
 CREATE INDEX IF NOT EXISTS runs_task ON runs(task_id, queued_at);
+-- 仅在任务结束时索引摘要。轮询历史时不再读取存放大段活动记录的溢出页。
+CREATE INDEX IF NOT EXISTS runs_task_history ON runs(
+  task_id, queued_at, id, cause, state, outcome, error, cost_usd, started_at, ended_at, ${RUN_STEPS}
+) WHERE state = 'ended' AND task_id <> '';
 CREATE TABLE IF NOT EXISTS run_inputs (
   id TEXT PRIMARY KEY, task_id TEXT NOT NULL DEFAULT '', rule_id TEXT NOT NULL DEFAULT '', run_id TEXT NOT NULL DEFAULT '',
   kind TEXT NOT NULL, text TEXT NOT NULL, from_person INTEGER NOT NULL DEFAULT 0,
@@ -609,6 +657,16 @@ const COLUMNS: Array<[string, string, string]> = [
   ["messages", "interim", "TEXT NOT NULL DEFAULT ''"],
   ["messages", "files", "TEXT NOT NULL DEFAULT ''"],
   ["messages", "interruptions", "TEXT NOT NULL DEFAULT ''"],
+  ["messages", "edited_at", "INTEGER NOT NULL DEFAULT 0"],
+  ["messages", "group_edit_cutoff_id", "INTEGER NOT NULL DEFAULT 0"],
+  ["messages", "group_source_id", "INTEGER NOT NULL DEFAULT 0"],
+  ["messages", "group_collaboration_id", "TEXT NOT NULL DEFAULT ''"],
+  ["messages", "group_peer_event", "TEXT"],
+  ["bot_groups", "reply_mode", "TEXT"],
+  ["bot_groups", "collaboration_enabled", "INTEGER NOT NULL DEFAULT 0"],
+  ["messages", "input_text", "TEXT"],
+  ["messages", "reply_to_id", "INTEGER NOT NULL DEFAULT 0"],
+  ["messages", "superseded", "INTEGER NOT NULL DEFAULT 0"],
   // 主动消息的送达规则（core/delivery.ts）
   ["outbox", "purpose", "TEXT NOT NULL DEFAULT ''"],
   ["outbox", "subject", "TEXT NOT NULL DEFAULT ''"],
@@ -634,6 +692,7 @@ const COLUMNS: Array<[string, string, string]> = [
 
 export class Store {
   readonly db: DatabaseSync;
+  readonly collaboration: CollaborationStore;
 
   constructor(file: string) {
     if (file !== ":memory:") {
@@ -653,6 +712,7 @@ export class Store {
       const cols = (this.db.prepare(`PRAGMA table_info(${table})`).all() as Row[]).map((r) => String(r.name));
       if (!cols.includes(col)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
     }
+    this.collaboration = new CollaborationStore(this.db);
     this.migrateComputerUseAuto();
     this.migrateAccess();
   }
@@ -867,18 +927,54 @@ export class Store {
     const rows = (botId ? this.db.prepare(sql).all(botId) : this.db.prepare(sql).all()) as Row[];
     return rows.map((r) => ({ ...this.toConv(r), messageCount: Number(r.n), lastMessage: r.last == null ? "" : String(r.last).slice(0, 120) }));
   }
+  conversationEffort(id: string, model: string): import("../config.js").ReasoningEffort | undefined {
+    return this.db.prepare("SELECT effort FROM conversation_efforts WHERE conversation_id=? AND model=?")
+      .get(id,model)?.effort as import("../config.js").ReasoningEffort | undefined;
+  }
+  setConversationEffort(id: string, model: string, effort: string): void {
+    this.db.prepare("INSERT INTO conversation_efforts VALUES(?,?,?) ON CONFLICT(conversation_id,model) DO UPDATE SET effort=excluded.effort").run(id,model,effort);
+  }
+  conversationFastModels(id: string): string[] {
+    return this.db.prepare("SELECT model FROM conversation_fast_models WHERE conversation_id=?").all(id).map(row => String(row.model));
+  }
+  setConversationFast(id: string, model: string, fast: boolean): void {
+    if (fast) this.db.prepare("INSERT OR IGNORE INTO conversation_fast_models (conversation_id, model) VALUES (?, ?)").run(id, model);
+    else this.db.prepare("DELETE FROM conversation_fast_models WHERE conversation_id=? AND model=?").run(id, model);
+  }
+  conversationPersistentModels(id: string): string[] {
+    return this.db.prepare("SELECT model FROM conversation_persistent_models WHERE conversation_id=?").all(id).map(row => String(row.model));
+  }
+  conversationPersistent(id: string, model: string): boolean {
+    // Only strip internal Modelflare routing prefixes. Relay IDs distinguish providers.
+    return this.conversationPersistentModels(id).some(saved => bareModel(saved) === bareModel(model));
+  }
+  setConversationPersistent(id: string, model: string, enabled: boolean): void {
+    if (enabled) this.db.prepare("INSERT OR IGNORE INTO conversation_persistent_models (conversation_id, model) VALUES (?, ?)").run(id, model);
+    else this.db.prepare("DELETE FROM conversation_persistent_models WHERE conversation_id=? AND model=?").run(id, model);
+  }
+  recordGroupReplyModel(id: number, model: string, effort: string): void {
+    this.db.prepare("INSERT OR IGNORE INTO group_reply_models VALUES(?,?,?)").run(id,model,effort);
+  }
+  groupReplyModels(ids: number[]) {
+    const rows = this.db.prepare("SELECT * FROM group_reply_models WHERE message_id IN (SELECT value FROM json_each(?))").all(JSON.stringify(ids));
+    return new Map(rows.map(r => [Number(r.message_id),{model:String(r.model),effort:String(r.effort)}]));
+  }
   setConversationModel(id: string, model: string): void {
     this.db.prepare("UPDATE conversations SET model = ?, updated_at = ? WHERE id = ?").run(model, Date.now(), id);
   }
 
   // ---------- 应用内群聊（core/groups.ts） ----------
   private toGroup(r: Row): BotGroup {
-    return { id: String(r.id), name: String(r.name), members: strings(r.members), lastBot: String(r.last_bot), createdAt: Number(r.created_at), updatedAt: Number(r.updated_at) };
+    const replyMode = parseJson<GroupReplyMode>(r.reply_mode);
+    return { id: String(r.id), name: String(r.name), members: strings(r.members), lastBot: String(r.last_bot),
+      ...(replyMode ? { replyMode } : {}), collaborationEnabled: Number(r.collaboration_enabled) === 1,
+      createdAt: Number(r.created_at), updatedAt: Number(r.updated_at) };
   }
-  createGroup(name: string, members: string[]): BotGroup {
+  createGroup(name: string, members: string[], replyMode?: GroupReplyMode): BotGroup {
     const id = randomUUID();
     const now = Date.now();
-    this.db.prepare("INSERT INTO bot_groups(id, name, members, created_at, updated_at) VALUES(?, ?, ?, ?, ?)").run(id, name, JSON.stringify(members), now, now);
+    this.db.prepare("INSERT INTO bot_groups(id, name, members, reply_mode, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?)")
+      .run(id, name, JSON.stringify(members), replyMode ? JSON.stringify(replyMode) : null, now, now);
     return this.getGroup(id)!;
   }
   getGroup(id: string): BotGroup | undefined {
@@ -888,12 +984,23 @@ export class Store {
   listGroups(): BotGroup[] {
     return (this.db.prepare("SELECT * FROM bot_groups ORDER BY created_at, rowid").all() as Row[]).map((r) => this.toGroup(r));
   }
-  updateGroup(id: string, patch: { name?: string; members?: string[] }): void {
+  updateGroup(id: string, patch: { name?: string; members?: string[]; collaborationEnabled?: boolean; replyMode?: GroupReplyMode | null }): void {
     const g = this.getGroup(id);
     if (!g) return;
     const members = patch.members ?? g.members;
     const lastBot = members.includes(g.lastBot) ? g.lastBot : "";
-    this.db.prepare("UPDATE bot_groups SET name = ?, members = ?, last_bot = ?, updated_at = ? WHERE id = ?").run(patch.name ?? g.name, JSON.stringify(members), lastBot, Date.now(), id);
+    const mode = patch.replyMode === undefined ? g.replyMode : patch.replyMode;
+    const next = mode?.kind === "bot" && !members.includes(mode.botId) ? { kind: "mentions" } : mode;
+    this.db.prepare(
+      "UPDATE bot_groups SET name = ?, members = ?, last_bot = ?, collaboration_enabled = ?, reply_mode = ?, updated_at = ? WHERE id = ?",
+    ).run(patch.name ?? g.name, JSON.stringify(members), lastBot, (patch.collaborationEnabled ?? g.collaborationEnabled) ? 1 : 0,
+      next ? JSON.stringify(next) : null, Math.max(g.updatedAt + 1, Date.now()), id);
+  }
+  // The timeline marks a peer reply as read when the requester receives the batch.
+  markGroupAnswersDelivered(groupId: string, messageId: number): void {
+    this.db.prepare(`UPDATE messages SET group_peer_event = json_set(group_peer_event, '$.kind', 'answers')
+      WHERE id = ? AND conversation_id = ? AND role = 'system' AND json_extract(group_peer_event, '$.kind') = 'answersQueued'`)
+      .run(messageId, groupPeer(groupId));
   }
   setGroupLastBot(id: string, botId: string): void {
     this.db.prepare("UPDATE bot_groups SET last_bot = ? WHERE id = ?").run(botId, id);
@@ -918,26 +1025,126 @@ export class Store {
   /**
    * 群的时间线：用户在群里说的话（和系统提示）+ 各成员在这个群的会话里的回复，按消息 id 排（id 全局递增）。
    * 成员会话里的 user 消息是发给代理的输入，不算。botId：回复的机器人；用户的话是空串。afterId：只要这之后的。
+   * 历史回复未记录来源时，用成员收到输入时的群消息定位，旧编辑用时间戳定位版本。
    */
-  listGroupMessages(groupId: string, limit = 200, afterId = 0): Array<Message & { botId: string }> {
+  listGroupMessages(groupId: string, limit = 200, afterId = 0, options: { includeSuperseded?: boolean; throughId?: number } = {}): Array<Message & { botId: string; supersededBy?: number; groupSourceId?: number }> {
+    const peer = groupPeer(groupId);
     const convs = this.groupConversations(groupId);
     const botOf = new Map(convs.map((c) => [c.id, c.botId]));
-    const replies = convs.length ? ` OR (conversation_id IN (${convs.map(() => "?").join(", ")}) AND role = 'assistant')` : "";
+    const replies = convs.length ? ` OR (reply.conversation_id IN (${convs.map(() => "?").join(", ")}) AND reply.role = 'assistant')` : "";
+    const history = options.includeSuperseded ? `
+      UNION ALL SELECT id, superseded_by FROM marked WHERE superseded_by IN (SELECT id FROM recent)` : "";
     const rows = this.db
-      .prepare(
-        `SELECT * FROM (SELECT id, conversation_id, role, content, created_at, interim, files, interruptions, CASE WHEN json_valid(activity) THEN json_array_length(activity) ELSE 0 END AS steps FROM messages WHERE id > ? AND (conversation_id = ?${replies}) ORDER BY id DESC LIMIT ?) ORDER BY id`,
-      )
-      .all(afterId, groupPeer(groupId), ...convs.map((c) => c.id), limit) as Row[];
-    return rows.map((r) => ({ ...this.toMessage(r), botId: botOf.get(String(r.conversation_id)) ?? "" }));
+      .prepare(`
+        WITH marked AS (
+          SELECT reply.id, CASE WHEN original.edited_at > 0 AND (
+            CASE WHEN original.group_edit_cutoff_id > 0 THEN reply.id <= original.group_edit_cutoff_id
+            ELSE reply.created_at < original.edited_at END
+          ) THEN original.id END AS superseded_by
+          FROM messages AS reply
+          LEFT JOIN messages AS original ON reply.role = 'assistant' AND original.id = COALESCE(NULLIF(reply.group_source_id, 0), (
+            SELECT owner.id FROM messages AS owner WHERE owner.conversation_id = ? AND owner.role = 'user' AND owner.group_collaboration_id = ''
+              AND owner.id < COALESCE((
+                SELECT input.id FROM messages AS input WHERE input.conversation_id = reply.conversation_id
+                  AND input.role = 'user' AND input.id < reply.id ORDER BY input.id DESC LIMIT 1
+              ), reply.id)
+            ORDER BY owner.id DESC LIMIT 1
+          ))
+          WHERE reply.id > ? AND reply.id <= ? AND (reply.conversation_id = ?${replies})
+        ), recent AS (
+          SELECT id, superseded_by FROM marked WHERE superseded_by IS NULL ORDER BY id DESC LIMIT ?
+        ), visible AS (
+          SELECT id, superseded_by FROM recent ${history}
+        )
+        SELECT m.id, m.conversation_id, m.role, m.content, m.created_at, m.edited_at, m.interim, m.files, m.interruptions, m.group_collaboration_id, m.group_source_id, m.group_peer_event,
+          CASE WHEN json_valid(m.activity) THEN json_array_length(m.activity) ELSE 0 END AS steps, v.superseded_by
+        FROM visible AS v JOIN messages AS m ON m.id = v.id ORDER BY m.id
+      `)
+      .all(peer, afterId, options.throughId ?? Number.MAX_SAFE_INTEGER, peer, ...convs.map((c) => c.id), limit) as Row[];
+    return rows.map((r) => ({
+      ...this.toMessage(r), botId: botOf.get(String(r.conversation_id)) ?? "",
+      ...(Number(r.group_source_id) ? { groupSourceId: Number(r.group_source_id) } : {}),
+      ...(r.superseded_by ? { supersededBy: Number(r.superseded_by) } : {}),
+    }));
   }
 
   // ---------- messages ----------
+  latestGroupCollaborationMessageId(groupId: string): number {
+    const peer = groupPeer(groupId);
+    const row = this.db.prepare(`SELECT MAX(id) AS id FROM messages WHERE group_collaboration_id <> '' AND (
+      (conversation_id = ? AND role = 'user') OR (role = 'assistant' AND conversation_id IN (
+        SELECT id FROM conversations WHERE kind = 'group' AND channel = 'web' AND peer_id = ?
+      ))
+    )`).get(peer, peer) as Row;
+    return Number(row.id);
+  }
+  latestGroupUserMessageId(groupId: string): number {
+    const row = this.db.prepare("SELECT MAX(id) AS id FROM messages WHERE conversation_id = ? AND role = 'user' AND group_collaboration_id = ''").get(groupPeer(groupId)) as Row;
+    return Number(row.id);
+  }
+  setGroupReplySource(conversationId: string, afterId: number, sourceId: number): void {
+    this.db.prepare("UPDATE messages SET group_source_id = ? WHERE conversation_id = ? AND role = 'assistant' AND group_collaboration_id = '' AND id > ?")
+      .run(sourceId, conversationId, afterId);
+  }
+  editLatestGroupMessage(groupId: string, messageId: number, expectedEditedAt: number, content: string, files?: string[]): Message | undefined {
+    const conversationId = groupPeer(groupId);
+    const savedFiles = files === undefined ? null : files.length ? JSON.stringify(files) : "";
+    const row = this.db.prepare(`
+      UPDATE messages SET content = ?, files = COALESCE(?, files), edited_at = MAX(?, edited_at + 1), group_edit_cutoff_id = (SELECT MAX(id) FROM messages)
+      WHERE id = ? AND conversation_id = ? AND role = 'user' AND edited_at = ? AND group_collaboration_id = ''
+        AND id = (SELECT MAX(id) FROM messages WHERE conversation_id = ? AND role = 'user')
+        AND (content <> ? OR files <> COALESCE(?, files)) AND (? <> '' OR COALESCE(?, files) <> '')
+      RETURNING id, conversation_id, role, content, created_at, edited_at, files
+    `).get(content, savedFiles, Date.now(), messageId, conversationId, expectedEditedAt, conversationId, content, savedFiles, content, savedFiles) as Row | undefined;
+    return row && this.toMessage(row);
+  }
+
+  latestConversationInput(conversationId: string): Message | undefined {
+    const row = this.db.prepare(`SELECT id, conversation_id, role, content, created_at, edited_at, input_text, files
+      FROM messages WHERE conversation_id = ? AND role = 'user' ORDER BY id DESC LIMIT 1`).get(conversationId) as Row | undefined;
+    return row && this.toMessage(row);
+  }
+
+  /** Replace one input and retire its identified replies. Keep the original native session archived. */
+  editLatestConversationMessage(conversationId: string, messageId: number, expectedEditedAt: number,
+    content: string, inputText: string, handoff?: string, files?: string[]): Message | undefined {
+    const savedFiles = files === undefined ? null : files.length ? JSON.stringify(files) : "";
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const row = this.db.prepare(`
+        UPDATE messages SET content = ?, input_text = ?, files = COALESCE(?, files), edited_at = MAX(?, edited_at + 1)
+        WHERE id = ? AND conversation_id = ? AND role = 'user' AND edited_at = ?
+          AND id = (SELECT MAX(id) FROM messages WHERE conversation_id = ? AND role = 'user')
+          AND (? <> '' OR COALESCE(?, files) <> '')
+        RETURNING id, conversation_id, role, content, created_at, edited_at, input_text, files
+      `).get(content, inputText, savedFiles, Date.now(), messageId, conversationId, expectedEditedAt, conversationId, inputText, savedFiles) as Row | undefined;
+      if (row) {
+        // Unlinked legacy replies and independent task/wake reports may not be this input's reply.
+        this.db.prepare("UPDATE messages SET superseded = 1 WHERE conversation_id = ? AND role = 'assistant' AND reply_to_id = ? AND id > ?")
+          .run(conversationId, messageId, messageId);
+        const session = this.getAgentSession(conversationId);
+        if (session) {
+          this.archiveSegment(conversationId, session, "message-edit", handoff ?? "");
+          this.clearAgentSession(conversationId);
+        }
+        this.setKV(`seed:${conversationId}`, handoff ?? "");
+        this.db.prepare("UPDATE conversations SET updated_at = ? WHERE id = ?").run(Date.now(), conversationId);
+      }
+      this.db.exec("COMMIT");
+      return row && this.toMessage(row);
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
+  }
+
   addMessage(conversationId: string, role: Message["role"], content: string, activity?: unknown[], extra: MessageExtra = {}): number {
     const now = Date.now();
     const json = (a: unknown[] | undefined) => (a?.length ? JSON.stringify(a) : "");
     const res = this.db
-      .prepare("INSERT INTO messages(conversation_id, role, content, created_at, activity, interim, files, interruptions) VALUES(?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(conversationId, role, content, now, json(activity), json(extra.interim), json(extra.files), json(extra.interruptions));
+      .prepare("INSERT INTO messages(conversation_id, role, content, created_at, activity, interim, files, interruptions, input_text, reply_to_id, group_source_id, group_collaboration_id, group_peer_event) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(conversationId, role, content, now, json(activity), json(extra.interim), json(extra.files), json(extra.interruptions), extra.inputText ?? null, extra.replyToId ?? 0, extra.groupSourceId ?? 0, extra.groupCollaborationId ?? "",
+        extra.groupPeerEvent ? JSON.stringify(extra.groupPeerEvent) : null);
     this.db.prepare("UPDATE conversations SET updated_at = ? WHERE id = ?").run(now, conversationId);
     return Number(res.lastInsertRowid);
   }
@@ -953,15 +1160,15 @@ export class Store {
   }
   /** 一条消息（任务详情里的「来自」：请求那条用户消息） */
   getMessage(id: number): Message | undefined {
-    const r = this.db.prepare("SELECT id, conversation_id, role, content, created_at FROM messages WHERE id = ?").get(id) as Row | undefined;
-    return r ? { id: Number(r.id), conversationId: String(r.conversation_id), role: String(r.role) as Message["role"], content: String(r.content), createdAt: Number(r.created_at) } : undefined;
+    const r = this.db.prepare("SELECT * FROM messages WHERE id = ?").get(id) as Row | undefined;
+    return r ? this.toMessage(r) : undefined;
   }
-  listMessages(conversationId: string, limit = 500): Message[] {
-    const rows = this.db
-      .prepare(
-        "SELECT * FROM (SELECT id, conversation_id, role, content, created_at, interim, files, interruptions, CASE WHEN json_valid(activity) THEN json_array_length(activity) ELSE 0 END AS steps FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
-      )
-      .all(conversationId, limit) as Row[];
+  listMessages(conversationId: string, limit = 500, beforeId = Number.MAX_SAFE_INTEGER): Message[] {
+    const rows = this.db.prepare(`SELECT * FROM (
+      SELECT id, conversation_id, role, content, created_at, edited_at, input_text, interim, files, interruptions, group_collaboration_id,
+        CASE WHEN json_valid(activity) THEN json_array_length(activity) ELSE 0 END AS steps
+      FROM messages WHERE conversation_id = ? AND superseded = 0 AND id < ? ORDER BY id DESC LIMIT ?
+    ) ORDER BY id ASC`).all(conversationId, beforeId, limit) as Row[];
     return rows.map((r) => this.toMessage(r));
   }
   private toMessage(r: Row): Message {
@@ -974,7 +1181,11 @@ export class Store {
       role: String(r.role) as Message["role"],
       content: String(r.content),
       createdAt: Number(r.created_at),
+      ...(Number(r.edited_at) ? { editedAt: Number(r.edited_at) } : {}),
+      ...(typeof r.input_text === "string" ? { inputText: r.input_text } : {}),
       ...(Number(r.steps) ? { steps: Number(r.steps) } : {}),
+      ...(r.group_peer_event ? { groupPeerEvent: parseJson<GroupPeerEvent>(r.group_peer_event) } : {}),
+      ...(r.group_collaboration_id ? { groupCollaborationId: String(r.group_collaboration_id) } : {}),
       ...(interim.length ? { interim } : {}),
       ...(Array.isArray(interruptions) && interruptions.length ? { interruptions } : {}),
       ...(files.length ? { files } : {}),
@@ -985,6 +1196,18 @@ export class Store {
     const result = this.db.prepare("UPDATE messages SET interruptions = ? WHERE id = ? AND conversation_id = ? AND role = 'assistant'")
       .run(JSON.stringify(interruptions), messageId, conversationId);
     if (Number(result.changes) !== 1) throw new Error("Reply timeline target does not match this conversation");
+  }
+
+  /** A group upload or a collaboration delivery attached to this group's original user input. */
+  hasGroupAttachment(groupId: string, file: string): boolean {
+    const peer = groupPeer(groupId);
+    return !!this.db.prepare(`
+      SELECT 1 FROM messages AS m JOIN json_each(CASE WHEN json_valid(m.files) THEN m.files ELSE '[]' END) AS f
+      WHERE f.value = ? AND (m.conversation_id = ? OR (m.group_collaboration_id <> '' AND EXISTS (
+        SELECT 1 FROM messages AS source WHERE source.id = m.group_source_id AND source.conversation_id = ?
+          AND source.group_collaboration_id = m.group_collaboration_id AND source.role = 'user'
+      ))) LIMIT 1
+    `).get(file, peer, peer);
   }
 
   /** 这个会话里交付过的文件（真实路径，旧→新，去重） */
@@ -1008,8 +1231,8 @@ export class Store {
   /**
    * 滑动窗口上下文：从最新往回取，直到条数或字符数超限；保证以 user 消息开头。
    */
-  contextWindow(conversationId: string, maxMessages: number, maxChars: number): Array<Pick<Message, "role" | "content">> {
-    const recent = this.listMessages(conversationId, maxMessages);
+  contextWindow(conversationId: string, maxMessages: number, maxChars: number, beforeId?: number): Array<Pick<Message, "role" | "content">> {
+    const recent = this.listMessages(conversationId, maxMessages, beforeId);
     const picked: Array<Pick<Message, "role" | "content">> = [];
     let chars = 0;
     for (let i = recent.length - 1; i >= 0; i--) {
@@ -1128,6 +1351,22 @@ export class Store {
     this.db
       .prepare("INSERT INTO agent_segments(conversation_id, session_id, reason, handoff, ended_at) VALUES(?, ?, ?, ?, ?)")
       .run(conversationId, sessionId, reason, handoff, Date.now());
+  }
+  /** Commit the archive, session change and handoff together, only for the expected session. */
+  rotateAgentSession(conversationId: string, sessionId: string, reason: string, handoff: string): boolean {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const removed = this.db.prepare("DELETE FROM agent_sessions WHERE conversation_id = ? AND session_id = ?").run(conversationId, sessionId);
+      if (removed.changes) {
+        this.archiveSegment(conversationId, sessionId, reason, handoff);
+        this.setKV(`seed:${conversationId}`, handoff);
+      }
+      this.db.exec("COMMIT");
+      return Boolean(removed.changes);
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
   listSegments(conversationId: string): Array<{ sessionId: string; reason: string; handoff: string; endedAt: number }> {
     return (this.db.prepare("SELECT * FROM agent_segments WHERE conversation_id = ? ORDER BY id").all(conversationId) as Row[]).map((r) => ({
@@ -1557,34 +1796,69 @@ export class Store {
   updateRun(id: string, patch: Partial<Pick<RunRow, "sessionId" | "state" | "outcome" | "report" | "would" | "activity" | "tokensIn" | "tokensOut" | "costUsd" | "error" | "delivery" | "permission" | "startedAt" | "endedAt">>): void {
     updateRow(this.db, "runs", RUN_COLS, id, patch);
   }
+  countTaskRuns(taskId: string): number {
+    return Number(this.db.prepare("SELECT count(*) AS n FROM runs WHERE task_id = ?").get(taskId)!.n);
+  }
+  /** 恢复只检查待交付的结果和未决问题，不受历史列表的分页限制。 */
+  taskRunsToRecover(groupOnly: boolean): RunRow[] {
+    const scope = groupOnly ? "AND task_id IN (SELECT job FROM group_background_jobs)" : "";
+    return this.db.prepare(`SELECT ${RUN_FIELDS} FROM runs
+      WHERE state = 'ended' AND task_id <> '' ${scope}
+        AND ((delivery = '' AND outcome IN ('done', 'failed')) OR outcome IN ('needs_you', 'budget'))
+      ORDER BY queued_at, rowid`).all().map(row => this.toRun(row));
+  }
+  taskDeliveries(taskId: string): string[] {
+    return this.db.prepare(`SELECT delivery FROM runs WHERE task_id = ? AND delivery <> ''
+      AND delivery NOT GLOB '*:dropped' ORDER BY queued_at, rowid`).all(taskId).map(row => String(row.delivery));
+  }
+  /** 详情只需要摘要。按原顺序返回全部保留的轮次，避免分页上限截掉正在运行的一轮。 */
+  taskRunSummaries(taskId: string): RunSummary[] {
+    const fields = `rowid AS ordinal, id, cause, state, outcome, error, cost_usd AS costUsd,
+      queued_at AS queuedAt, started_at AS startedAt, ended_at AS endedAt, ${RUN_STEPS} AS steps`;
+    return this.db.prepare(`
+      SELECT id, cause, state, outcome, error, costUsd, queuedAt, startedAt, endedAt, steps FROM (
+        SELECT ${fields} FROM runs INDEXED BY runs_task_history
+          WHERE task_id = ? AND state = 'ended' AND task_id <> ''
+        UNION ALL
+        SELECT ${fields} FROM runs INDEXED BY runs_live
+          WHERE task_id = ? AND state IN ('queued', 'running', 'settling')
+      ) ORDER BY queuedAt, ordinal`).all(taskId, taskId) as RunSummary[];
+  }
+  /** 导出时逐条读取完整记录，避免把所有活动 JSON 同时保存在内存中。 */
+  *taskRunsForExport(taskId: string): Iterable<RunRow> {
+    const rows = this.db.prepare("SELECT * FROM runs WHERE task_id = ? ORDER BY queued_at, rowid");
+    for (const row of rows.iterate(taskId)) yield this.toRun(row);
+  }
   /** 一个任务（或规则）的 runs（旧→新）；不含活动记录（大） */
-  listRuns(opts: { taskId?: string; ruleId?: string; botId?: string; states?: RunState[]; limit?: number } = {}): RunRow[] {
+  listRuns(opts: { taskId?: string; ruleId?: string; botId?: string; states?: RunState[]; limit?: number; newestFirst?: boolean } = {}): RunRow[] {
     const where: string[] = [];
     const args: Array<string | number> = [];
     if (opts.taskId) (where.push("task_id = ?"), args.push(opts.taskId));
     if (opts.ruleId) (where.push("rule_id = ?"), args.push(opts.ruleId));
     if (opts.botId) (where.push("bot_id = ?"), args.push(opts.botId));
     if (opts.states?.length) (where.push(`state IN (${opts.states.map(() => "?").join(", ")})`), args.push(...opts.states));
-    const sql = `SELECT id, bot_id, task_id, rule_id, rule_version, mode, session_id, cause, state, outcome, report, would, '' AS activity, tokens_in, tokens_out, cost_usd, error, delivery, permission, queued_at, started_at, ended_at
-      FROM runs ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY queued_at, rowid LIMIT ${Math.max(1, Math.min(1000, opts.limit ?? 500))}`;
+    const order = opts.newestFirst ? "queued_at DESC, rowid DESC" : "queued_at, rowid";
+    const sql = `SELECT ${RUN_FIELDS}
+      FROM runs ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY ${order} LIMIT ${Math.max(1, Math.min(1000, opts.limit ?? 500))}`;
     return (this.db.prepare(sql).all(...args) as Row[]).map((r) => this.toRun(r));
   }
   /** 规则的运行记录（新→旧）：before 之前的（按排队时间，翻页用） */
-  ruleRuns(ruleId: string, opts: { before?: number; limit?: number; mode?: string; outcome?: RunOutcome; version?: number } = {}): RunRow[] {
+  ruleRuns(ruleId: string, opts: { before?: number; limit?: number; mode?: string; outcome?: RunOutcome; version?: number; withSteps?: boolean } = {}): (RunRow & { steps?: number })[] {
     const where = ["rule_id = ?"];
     const args: Array<string | number> = [ruleId];
     if (opts.before) (where.push("queued_at < ?"), args.push(opts.before));
     if (opts.mode) (where.push("mode = ?"), args.push(opts.mode));
     if (opts.outcome) (where.push("outcome = ?"), args.push(opts.outcome));
     if (opts.version) (where.push("rule_version = ?"), args.push(opts.version));
-    const sql = `SELECT id, bot_id, task_id, rule_id, rule_version, mode, session_id, cause, state, outcome, report, would, '' AS activity, tokens_in, tokens_out, cost_usd, error, delivery, permission, queued_at, started_at, ended_at
+    const steps = opts.withSteps ? `, ${RUN_STEPS} AS steps` : "";
+    const sql = `SELECT ${RUN_FIELDS}${steps}
       FROM runs WHERE ${where.join(" AND ")} ORDER BY queued_at DESC, rowid DESC LIMIT ${Math.max(1, Math.min(500, opts.limit ?? 20))}`;
-    return (this.db.prepare(sql).all(...args) as Row[]).map((r) => this.toRun(r));
+    return this.db.prepare(sql).all(...args).map(r => opts.withSteps ? { ...this.toRun(r), steps: Number(r.steps) } : this.toRun(r));
   }
   /** 任务最近的一个 run（不含活动记录） */
   latestRun(taskId: string): RunRow | undefined {
     const r = this.db
-      .prepare("SELECT id, bot_id, task_id, rule_id, rule_version, mode, session_id, cause, state, outcome, report, would, '' AS activity, tokens_in, tokens_out, cost_usd, error, delivery, permission, queued_at, started_at, ended_at FROM runs WHERE task_id = ? ORDER BY queued_at DESC, rowid DESC LIMIT 1")
+      .prepare(`SELECT ${RUN_FIELDS} FROM runs WHERE task_id = ? ORDER BY queued_at DESC, rowid DESC LIMIT 1`)
       .get(taskId) as Row | undefined;
     return r ? this.toRun(r) : undefined;
   }

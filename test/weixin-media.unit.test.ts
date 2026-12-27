@@ -193,6 +193,6 @@ describe("storeInbound / inboundImages", () => {
 
   it("acceptsImages: vision families by name; DeepSeek / GLM text models / unknown are text-only", () => {
     for (const m of ["claude-opus-5-5", "gpt-5.4", "gpt-6.1-sol", "gemini-3.8-flash", "grok-4.7", "kimi-k3", "muse-spark-1.3", "qwen3-vl-plus", "glm-4.5v", "key1/claude-sonnet-5"]) expect(acceptsImages(m), m).toBe(true);
-    for (const m of ["deepseek-v4-flash", "glm-5.3", "codex-auto-review", "qwen3.8-max", "mock-a", "jev-1.13"]) expect(acceptsImages(m), m).toBe(false);
+    for (const m of ["antigravity/gemini-4-neon-low", "antigravity/claude-opus-5-5-high", "deepseek-v4-flash", "glm-5.3", "codex-auto-review", "qwen3.8-max", "mock-a", "jev-1.13"]) expect(acceptsImages(m), m).toBe(false);
   });
 });

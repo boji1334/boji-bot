@@ -7,18 +7,18 @@ import {BREAK_ACTIVITIES,chooseRestSpot,breakDuration,billiardsCooldown,roomRout
 import {OfficeCharacter} from '../ui/lib/office-character-3d.js';
 
 describe('purposeful Chinese studio breaks',()=>{
- it('cycles every bot through all six real activities without random selection',()=>{
+ it('cycles every bot through all eight real activities without random selection',()=>{
    const spots=BREAK_ACTIVITIES.flatMap((activity:string)=>Array.from({length:4},()=>({activity,taken:null as string|null})));
    const seen=new Set<string>();let current=-1;
    for(let i=0;i<18;i++){const next=chooseRestSpot(spots,'boji',current);if(current>=0)spots[current].taken=null;spots[next].taken='boji';seen.add(spots[next].activity);current=next;}
    expect([...seen].sort()).toEqual([...BREAK_ACTIVITIES].sort());
  });
  it('does not double-book occupied furniture and gives a full roster room to rotate',()=>{
-   const spots=BREAK_ACTIVITIES.flatMap((activity:string)=>Array.from({length:({browse:3,read:5,tea:5,nap:3,billiards:2,relax:6} as Record<string,number>)[activity]},()=>({activity,taken:null as string|null})));
+   const spots=BREAK_ACTIVITIES.flatMap((activity:string)=>Array.from({length:({browse:3,read:5,tea:5,nap:3,billiards:2,relax:6,pingpong:2,badminton:2} as Record<string,number>)[activity]},()=>({activity,taken:null as string|null})));
    const ids=Array.from({length:20},(_,i)=>`bot-${i}`), visits=ids.map(()=>new Set<string>());
    ids.forEach(id=>{const n=chooseRestSpot(spots,id);expect(n).toBeGreaterThanOrEqual(0);spots[n].taken=id;});
    for(let round=0;round<80;round++)ids.forEach((id,k)=>{const old=spots.findIndex((s:{taken:string|null})=>s.taken===id),next=chooseRestSpot(spots,id,old);expect(!spots[next].taken||spots[next].taken===id).toBe(true);spots[old].taken=null;spots[next].taken=id;visits[k].add(spots[next].activity);});
-   visits.forEach(v=>expect(v.size).toBe(6));
+   visits.forEach(v=>expect(v.size).toBe(BREAK_ACTIVITIES.length));
  });
  it('leaves the pool when a break expires even when the next sofa is occupied',()=>{
    const spots=[{activity:'billiards',taken:'boji'},{activity:'relax',taken:'other'},{activity:'read',taken:null}];

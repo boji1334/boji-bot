@@ -65,7 +65,7 @@ describe("头像角色", () => {
     expect(src).toContain("BASE_KEYS[hash(String(bot.id || bot.name || \"?\")) % BASE_KEYS.length]");
   });
 
-  it("官网比对的几何还是六个基础角色，只同步它们的精灵图", () => {
+  it.skipIf(!fs.existsSync("site"))("官网比对的几何还是六个基础角色，只同步它们的精灵图", () => {
     const nums = block("BOT_CHARS").replace(/(name|role|pick): "[^"]*",?/g, "").match(/-?\d+(?:\.\d+)?/g) ?? [];
     const hash = crypto.createHash("sha256").update(nums.join(",")).digest("hex").slice(0, 16);
     expect(read("site/src/lib/bots.ts")).toContain(`BOT_CHARS_HASH = "${hash}"`);

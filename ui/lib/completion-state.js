@@ -11,7 +11,7 @@ export function createCompletionTracker(){
     start(botId,since){busy.set(botId,since);},
     tasks(list=[]){const events=[];for(const task of list){const previous=tasks.get(task.id);tasks.set(task.id,task.stage?.key);if(!previous||previous===task.stage?.key)continue;
       const kind=task.stage?.key==='ready'?'goal':task.stage?.group==='needs'?'attention':null;
-      if(kind)events.push({id:`task:${task.id}:${task.stage.key}:${task.updatedAt||task.endedAt||0}`,botId:task.botId,kind,taskId:task.id,title:task.title,at:task.updatedAt||task.endedAt});
+      if(kind)events.push({id:`task:${task.id}:${task.stage.key}:${task.updatedAt||task.endedAt||0}`,botId:task.conversationId?.startsWith(task.botId + ":web:group:") ? task.conversationId.slice((task.botId+":web:").length) : task.botId,kind,taskId:task.id,title:task.title,at:task.updatedAt||task.endedAt});
     }return events;},
     agent(snapshot,now){const ids=new Set([...Object.keys(snapshot.hosts||{}),...(snapshot.busy||[])]),checks=[];
       for(const id of snapshot.busy||[])ids.add(id);

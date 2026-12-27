@@ -219,6 +219,7 @@ export function t(key, params) {
 /** 数字按当前语言分组：1,234 */
 export const fmtNum = (n, opts) => (Number.isFinite(Number(n)) ? new Intl.NumberFormat(current, opts).format(Number(n)) : String(n ?? ""));
 /** 列表连接："A、B 和 C" / "A, B, and C" */
+/** @param {unknown[]} items @param {Intl.ListFormatOptions["type"]} [type] */
 export const fmtList = (items, type = "conjunction") => {
   try {
     return new Intl.ListFormat(current, { type }).format(items.map(String));

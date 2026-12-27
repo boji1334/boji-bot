@@ -8,7 +8,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 
 export const TERMINAL_PATH = '/amb/terminal/gzsia';
 export const PROFILE_PATH = '/amb/api/terminal/profile';
-export interface TerminalProfile { host: string; port: number; username: string; password?: string; privateKey?: string; hostKeySha256: string }
+export interface TerminalProfile { host: string; port: number; username: string; password?: string; privateKey?: string; hostKeySha256: string; gpuFallbackHost?: string }
 type Options = { dataDir: string; token: string; profile?: () => TerminalProfile | null; allowedOrigin?: string };
 const installed = Symbol.for('boji.remoteTerminal');
 export function readTerminalProfile(dataDir: string): TerminalProfile | null {

@@ -3,6 +3,7 @@ export const TABS = [
   ["appearance", "settings.tabs.appearance", "palette"],
   ["providers", "custom.title", "link"],
   ["modelflare", "settings.tabs.modelflare", "spark"],
+  ["background", "group.monitor.settings", "clock"],
   ["computer", "settings.tabs.computer", "monitor"],
   ["connections", "settings.tabs.connections", "link"],
   ["privacy", "settings.tabs.privacy", "lock"],

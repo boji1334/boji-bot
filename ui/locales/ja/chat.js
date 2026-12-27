@@ -1,10 +1,19 @@
 export default {
+  resultTitle: "タスクの結果",
+  resultMissing: "この結果は現在の会話に残っていません。",
+  followup: {"queue":"キュー","steer":"指示を追加","wait":"現在のターンで指示を受け取れませんでした。キューの順に処理します。"},
   attachments: {
     "add": "画像・ファイルを追加",
     "preview": "送信する添付ファイル",
     "remove": "{name} を削除",
     "drop": "ドロップして画像・ファイルを追加",
     "uploading": "アップロード中 {index}/{total} · {name}",
+    "uploadBatch": "添付ファイルを送信中 · {done}/{total} 件確認済み",
+    "uploadConfirming": "送信済み、確認を待っています",
+    "uploadStalled": "アップロードが一時停止しています",
+    "uploadRetrying": "アップロードを再試行中 · {count} 回目",
+    "uploadEta": "残り約 {time}",
+    "connectionFailed": "リアルタイム接続が切断されました",
     "count": "1 メッセージに最大 8 ファイル",
     "size": "空でないファイル、各 10 MB まで",
     "total": "添付ファイルは合計 20 MB まで",
@@ -61,7 +70,7 @@ export default {
     latestOutput: "Latest output: {text}",
     waitTool: "Waiting for {tool} to return. New output will appear here.",
     lastStep: "Latest operation: {step} ({state}). Waiting for the next update.",
-    waitModel: "Request submitted. Waiting for a progress update from the model.",
+    waitModel: "リクエストを送信しました。モデルからの進捗報告を待っています。",
     noProgress: "No new execution progress for {d}. Status is unconfirmed; this does not prove training is running.",
 
     "stopping": "停止中…",

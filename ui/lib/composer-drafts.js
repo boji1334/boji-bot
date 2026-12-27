@@ -39,8 +39,9 @@ export function indexedDraftFiles(indexedDB = globalThis.indexedDB) {
   };
 }
 
-export function createComposerDrafts({ storage = browserStorage(), files = indexedDraftFiles(), urls = globalThis.URL, namespace } = {}) {
+export function createComposerDrafts({ storage = browserStorage(), files = indexedDraftFiles(), urls = globalThis.URL, namespace = undefined } = {}) {
   const entries = new Map();
+  let fileWrites = 0;
   if (!namespace) {
     try { namespace = storage?.getItem(PREFIX + "tab"); if (!namespace) { namespace = randomId(); storage?.setItem(PREFIX + "tab", namespace); } }
     catch { /* Memory-only drafts still survive conversation switches. */ }
@@ -57,7 +58,7 @@ export function createComposerDrafts({ storage = browserStorage(), files = index
   // an attachment out of the input is not the same as deleting the user's file.
   const owned = e => new Map([...e.submissions.filter(r => r.detached).flatMap(r => r.draft.attachments), ...e.value.attachments].map(f => [f.id, f]));
   const decorate = e => {
-    e.value = { ...e.value, restoring: e.value.attachments.some(f => f.pending), recoveries: e.submissions.filter(r => r.detached && r.status !== "pending").map(r => ({ id: r.id, text: r.draft.text, attachments: r.draft.attachments.length, uncertain: r.status === "unknown" })) };
+    e.value = { ...e.value, restoring: e.value.attachments.some(f => f.pending), recoveries: e.submissions.filter(r => r.detached && r.status !== "pending").map(r => ({ id: r.id, text: r.draft.text, attachments: r.draft.attachments.length, uncertain: r.status === "unknown", ...(r.collaboration ? { collaboration: true } : {}) })) };
   };
   function entry(key) {
     if (entries.has(key)) return entries.get(key);
@@ -66,27 +67,30 @@ export function createComposerDrafts({ storage = browserStorage(), files = index
     const submissions = Array.isArray(saved?.submissions) ? saved.submissions.filter(r => r?.id && typeof r?.draft?.text === "string" && Array.isArray(r.draft.attachments) && Array.isArray(r.texts) && Array.isArray(r.liveIds)).map(r => ({ ...r,
       ...(r.detached ? { status: r.status === "pending" ? "unknown" : r.status, draft: { ...r.draft, attachments: restoredFiles(r.draft.attachments) } } : {}) })) : [];
     const e = { submissions, value: { text: typeof saved?.text === "string" ? saved.text : "", skills: Array.isArray(saved?.skills) ? saved.skills : [], attachments: restoredFiles(saved?.attachments).slice(0, 8),
-      selection: saved?.selection || null, error: "", textRevision: Number(saved?.textRevision) || 0, skillsRevision: Number(saved?.skillsRevision) || 0, attachmentsRevision: Number(saved?.attachmentsRevision) || 0 }, subs: new Set(), pending: Promise.resolve(), loading: null };
+      selection: saved?.selection || null, collaboration: saved?.collaboration ?? null, collaborationRevision: Number(saved?.collaborationRevision) || 0, error: "", textRevision: Number(saved?.textRevision) || 0, skillsRevision: Number(saved?.skillsRevision) || 0, attachmentsRevision: Number(saved?.attachmentsRevision) || 0 }, subs: new Set(), pending: Promise.resolve(), loading: null };
     decorate(e); entries.set(key, e); return e;
   }
   function save(key, e) {
     const v = e.value;
     try {
       if (!storage) throw Error("Draft metadata storage unavailable");
-      if (!v.text && !v.skills.length && !v.attachments.length && !e.submissions.length) storage.removeItem(storageKey(key));
-      else storage.setItem(storageKey(key), JSON.stringify({ text: v.text, skills: v.skills, selection: v.selection, textRevision: v.textRevision, skillsRevision: v.skillsRevision, attachmentsRevision: v.attachmentsRevision,
+      if (!v.text && !v.skills.length && !v.attachments.length && !v.collaboration && !e.submissions.length) storage.removeItem(storageKey(key));
+      else storage.setItem(storageKey(key), JSON.stringify({ text: v.text, skills: v.skills, selection: v.selection, collaboration: v.collaboration, collaborationRevision: v.collaborationRevision, textRevision: v.textRevision, skillsRevision: v.skillsRevision, attachmentsRevision: v.attachmentsRevision,
         submissions: e.submissions.map(r => ({ ...r, draft: { ...r.draft, attachments: r.draft.attachments.map(fileMetadata) } })), attachments: v.attachments.map(fileMetadata) }));
     } catch { e.value = { ...e.value, error: "storage" }; }
   }
   function queueFiles(key, e, added, removed) {
     if (!added.length && !removed.length) return;
+    fileWrites++;
     e.pending = e.pending.then(() => files.write(added.map(f => [fileKey(key, f.id), f.file]), removed.map(f => fileKey(key, f.id))))
-      .catch(() => { e.value = { ...e.value, error: "storage" }; notify(e); });
+      .catch(() => { e.value = { ...e.value, error: "storage" }; notify(e); })
+      .finally(() => { fileWrites--; });
   }
   function change(key, edit) {
     const e = entry(key), old = e.value, previous = owned(e), patch = edit(e) || {}, next = { ...old, ...patch };
     if (patch.text !== undefined && patch.text !== old.text) next.textRevision++;
     if (patch.skills !== undefined && patch.skills !== old.skills) next.skillsRevision++;
+    if (patch.collaboration !== undefined && patch.collaboration !== old.collaboration) next.collaborationRevision++;
     if (patch.attachments) {
       next.attachments = patch.attachments.map(f => previous.get(f.id) || { ...f, url: f.url || imageUrl(f.file) });
       if (old.attachments.map(f => f.id).join() !== next.attachments.map(f => f.id).join()) next.attachmentsRevision++;
@@ -102,6 +106,7 @@ export function createComposerDrafts({ storage = browserStorage(), files = index
   const clearSnapshot = (current, sent) => ({
     ...(current.textRevision === sent.textRevision && current.text === sent.text ? { text: "", selection: null } : {}),
     ...(current.skillsRevision === sent.skillsRevision ? { skills: [] } : {}),
+    ...(current.collaboration && current.collaborationRevision === sent.collaborationRevision ? { collaboration: null } : {}),
     ...(sent.attachments.length ? { attachments: current.attachments.filter(f => !sent.attachments.some(a => a.id === f.id)) } : {}),
   });
   const store = {
@@ -131,13 +136,14 @@ export function createComposerDrafts({ storage = browserStorage(), files = index
     },
     update: (key, patch) => change(key, () => patch),
     // Detach at submit time, before either upload or the first HTTP/SSE byte.
-    // Keep a recoverable snapshot until positive acceptance; never replay a POST.
-    submitting(key, sent, { texts = [sent.text.trim()], afterId, liveIds = [], at = Date.now(), detach = false } = {}) {
-      const receipt = { id: randomId(), texts: [...new Set(texts.map(t => String(t).trim()))], afterId: Number.isFinite(Number(afterId)) ? Number(afterId) : null, liveIds, at,
-        detached: detach, status: "pending", draft: { text: sent.text, textRevision: sent.textRevision, skillsRevision: sent.skillsRevision, skills: [...sent.skills], selection: sent.selection,
+    // Keep a recoverable snapshot until positive acceptance. Only explicit
+    // collaboration recovery can replay a POST, with the same immutable payload and key.
+    submitting(key, sent, { texts = [sent.text.trim()], afterId = undefined, liveIds = [], at = Date.now(), detach = false, collaboration = undefined, keyedGroup = false } = {}) {
+      const receipt = { id: randomId(), ...(keyedGroup ? {keyedGroup:true} : {}), texts: [...new Set(texts.map(t => String(t).trim()))], afterId: Number.isFinite(Number(afterId)) ? Number(afterId) : null, liveIds, at,
+        detached: detach, status: "pending", cleared: undefined, ...(collaboration ? { collaboration } : {}), draft: { text: sent.text, textRevision: sent.textRevision, skillsRevision: sent.skillsRevision, skills: [...sent.skills], selection: sent.selection, collaboration: sent.collaboration, collaborationRevision: sent.collaborationRevision,
           attachments: [...sent.attachments] } };
       const value = change(key, e => { e.submissions.push(receipt); return detach ? clearSnapshot(e.value, sent) : {}; });
-      receipt.cleared = { textRevision: value.textRevision, skillsRevision: value.skillsRevision, attachmentsRevision: value.attachmentsRevision };
+      receipt.cleared = { textRevision: value.textRevision, skillsRevision: value.skillsRevision, attachmentsRevision: value.attachmentsRevision, collaborationRevision: value.collaborationRevision };
       save(key, entry(key)); return receipt.id;
     },
     reconcile(key, history) {
@@ -159,16 +165,31 @@ export function createComposerDrafts({ storage = browserStorage(), files = index
         if (!r?.detached) return {};
         r.status = uncertain ? "unknown" : "failed";
         const untouched = r.cleared && ["textRevision", "skillsRevision", "attachmentsRevision"].every(field => e.value[field] === r.cleared[field]);
-        if (uncertain || !untouched) return {};
+        if (uncertain || !untouched || (r.cleared.collaborationRevision ?? 0) !== e.value.collaborationRevision) return {};
         e.submissions = e.submissions.filter(receipt => receipt.id !== id);
-        return { text: r.draft.text, skills: r.draft.skills || [], selection: r.draft.selection, attachments: r.draft.attachments };
+        return { text: r.draft.text, skills: r.draft.skills || [], selection: r.draft.selection, attachments: r.draft.attachments, collaboration: r.draft.collaboration ?? null };
       });
+    },
+    collaborationReceipt(key, id) {
+      const r = entry(key).submissions.find(r => r.id === id && r.detached && r.status === "unknown" && r.collaboration);
+      return r && { draft: r.draft, collaboration: r.collaboration };
     },
     // Explicit recovery appends a failed/unknown backup instead of overwriting
     // a newer draft. Keep the backup intact if the attachment limit would exceed.
     restore(key, id) {
       const e = entry(key), r = e.submissions.find(r => r.id === id && r.detached);
       if (!r) return false;
+      if (r.collaboration) {
+        // An uncertain attempt must be resolved by exact ID. A definitely failed
+        // collaboration can only be recovered into an empty composer, with its roles.
+        if (r.status !== "failed" || e.value.text || e.value.attachments.length || e.value.skills.length || e.value.collaboration) return false;
+        change(key, e => {
+          e.submissions = e.submissions.filter(receipt => receipt.id !== id);
+          return { text: r.draft.text, attachments: r.draft.attachments, selection: r.draft.selection, collaboration: r.draft.collaboration };
+        });
+        return true;
+      }
+      if (e.value.collaboration) return false;
       const attachments = [...new Map([...e.value.attachments, ...r.draft.attachments].map(f => [f.id, f])).values()];
       if (attachments.length > 8) return false;
       change(key, e => {
@@ -177,6 +198,13 @@ export function createComposerDrafts({ storage = browserStorage(), files = index
         e.submissions = e.submissions.filter(receipt => receipt.id !== id);
         return { text, skills, selection: null, attachments };
       });
+      return true;
+    },
+    canReload() {
+      if (fileWrites) return false;
+      for (const e of entries.values()) {
+        if (e.loading || e.value.error || e.submissions.some(r => r.status === "pending")) return false;
+      }
       return true;
     },
     flush: key => entry(key).pending,

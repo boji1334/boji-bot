@@ -5,8 +5,7 @@
 // tool runs we re-apply the configured preset to the calling session, so a switch to read-only
 // takes effect in existing chats too.
 //
-// Rule sessions (3d) and their subagents get their own preset from the host (observe: read-only; act: at most
-// workspace-write, even on a full-permission bot); amb-tasks puts it in a shared per-session map.
+// Rule sessions and their subagents share the host preset via amb-tasks. Observe is always read-only.
 export const name = 'amb-permission'
 export const inject = ['permissionPresets']
 

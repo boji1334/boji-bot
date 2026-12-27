@@ -20,3 +20,9 @@ logs/
 *.sqlite*
 ui-token
 launchd-local/
+ui/voice/v2/model/
+remote-terminal.json
+gpu-latest.json
+*.p8
+*.pfx
+*.mobileprovision

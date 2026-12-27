@@ -1,4 +1,14 @@
 export default {
+  "workFloor": "1F 업무 공간",
+  "restFloor": "2F 휴게실",
+  "teamPage": "팀 페이지",
+  "owner": "내 사무실 · 1F",
+  "ownerVisit": "직원 자리 방문 중 · 1F",
+  "ownerBoard": "프로젝트 보드 확인 중 · 1F",
+  "ownerUp": "엘리베이터로 이동 · 1F → 2F",
+  "ownerTea": "차 마시는 중 · 2F",
+  "ownerDown": "엘리베이터로 이동 · 2F → 1F",
+  "ownerReturn": "사무실 복귀 중 · 1F",
   "playPool": "당구 치기",
   "poolUnavailable": "지금 당구를 할 수 있는 대기 중인 봇이 없습니다.",
   "floor": "층",
@@ -7,7 +17,7 @@ export default {
   "title": "에이전트 워크벤치",
   "eyebrow": "BOT / LIVE",
   "subtitle": "같은 공간에서 각자의 작업을.",
-  "hint": "드래그하여 회전 · 스크롤로 확대 · 캐릭터를 더블 클릭하여 가까이 보기",
+  "hint": "드래그로 회전 · 스크롤 또는 핀치로 확대 · 엘리베이터로 층 이동 · 波吉를 눌러 따라가기",
   "keyboardHint": "방향키로 이동, + / − 확대 및 축소, Home 전체 보기, Esc 선택 해제",
   "scene": "로봇 사무실: 독립 캐릭터, 책상 및 휴게 공간",
   "members": "멤버 {count}명",
@@ -58,5 +68,5 @@ export default {
   "openConversation": "대화 열기",
   "permission": "권한 모드",
   "performance": "브라우저에서 렌더링 · 숨겨지면 일시 중지",
-  "sourceCredit": "3D space based on Grokbot Office · MIT"
+  "sourceCredit": "Grokbot Office 기반 3D 공간 · MIT"
 };

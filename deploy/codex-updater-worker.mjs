@@ -39,12 +39,103 @@ export async function probeThreadRoundTrip(call,home){
  // before resume; this sends no turn/start and never requests a model.
  const started=await call('thread/start',{cwd:home,model:'probe',approvalPolicy:'never',sandbox:'read-only'});const id=started.thread?.id;if(!id)throw Error('新版会话创建验证失败');await call('thread/inject_items',{threadId:id,items:[{type:'message',role:'developer',content:[{type:'input_text',text:'Offline compatibility probe. No model turn requested.'}]}]});const resumed=await call('thread/resume',{threadId:id,excludeTurns:true});if(resumed.thread?.id!==id)throw Error('新版会话恢复验证失败');
 }
-export async function probeRuntime(binary,base,job){
- const home=path.join(base,'updates','probe-'+job.id);fs.mkdirSync(home,{recursive:true,mode:0o700});fs.writeFileSync(path.join(home,'config.toml'),'model_provider="probe"\nmodel="probe"\nweb_search="disabled"\n[features]\nhooks=true\ncode_mode=false\ncode_mode_host=true\nplugins=false\n[model_providers.probe]\nname="Offline compatibility probe"\nbase_url="http://127.0.0.1:9/v1"\nwire_api="responses"\n',{mode:0o600});
- const{spawn}=await import('node:child_process'),{createInterface}=await import('node:readline');const child=spawn(binary,['app-server','--listen','stdio://','-c','bypass_hook_trust=true'],{cwd:home,env:{...process.env,CODEX_HOME:home},stdio:['pipe','pipe','pipe']});let sequence=0;const pending=new Map();let errors='';child.stderr.on('data',d=>errors=(errors+d).slice(-2000));const rl=createInterface({input:child.stdout});rl.on('line',line=>{let m;try{m=JSON.parse(line);}catch{return;}if(pending.has(m.id)){const p=pending.get(m.id);pending.delete(m.id);clearTimeout(p.timer);m.error?p.reject(Error('新版协议验证失败')):p.resolve(m.result);}});child.on('error',()=>{for(const p of pending.values())p.reject(Error('新版运行时启动失败'));});
- const call=(method,params)=>new Promise((resolve,reject)=>{const id=++sequence,timer=setTimeout(()=>{pending.delete(id);reject(Error('新版协议验证超时'));},20000);pending.set(id,{resolve,reject,timer});child.stdin.write(JSON.stringify({id,method,params})+'\n');});
- try{const init=await call('initialize',{clientInfo:{name:'boji-update-probe',version:'1'},capabilities:{experimentalApi:true,requiredHumanApproval:true}});if(!String(init.userAgent).includes(job.version))throw Error('新版初始化信息不匹配');child.stdin.write('{"method":"initialized"}\n');await probeThreadRoundTrip(call,home);}
- finally{for(const p of pending.values())clearTimeout(p.timer);pending.clear();child.stdin.end();await Promise.race([new Promise(r=>child.once('exit',r)),sleep(1000)]);if(child.exitCode===null)child.kill('SIGTERM');rl.close();}
+export async function probeRuntime(binary, base, job, launchConnector) {
+  const home = fs.mkdtempSync(path.join(base, 'updates', 'probe-' + job.id + '-'));
+  try {
+    await probeServer(binary, home, base, job.version, launchConnector);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+}
+
+async function probeServer(binary, home, base, version, launchConnector) {
+  const { spawn } = await import('node:child_process');
+  const { createInterface } = await import('node:readline');
+  const env = { HOME: home, PATH: process.env.PATH, CODEX_HOME: home };
+  let launch;
+  if (launchConnector) {
+    // Use the same launch path as a Bot, with no production credentials or workspace.
+    launch = await launchConnector({
+      home, root: home, model: 'probe', permission: 'readonly', botId: 'probe',
+      bridge: 'http://127.0.0.1:9', scripts: path.join(base, 'app/connector'),
+      runtime: path.join(base, 'app/dsh-runtime'),
+      env: { ...env, AMB_CODEX_BIN: binary, AMB_MAGPIE_KEY: 'probe' },
+    });
+    if (launch.command !== binary) throw Error('候选运行时路径不匹配');
+  } else {
+    fs.writeFileSync(path.join(home, 'config.toml'), [
+      'model_provider="probe"', 'model="probe"', 'web_search="disabled"',
+      '[features]', 'hooks=true', 'code_mode=false', 'code_mode_host=true', 'plugins=false',
+      '[model_providers.probe]', 'name="Offline compatibility probe"',
+      'base_url="http://127.0.0.1:9/v1"', 'wire_api="responses"',
+    ].join('\n'), { mode: 0o600 });
+    launch = { args: ['app-server', '--listen', 'stdio://'], env };
+  }
+
+  const child = spawn(binary, launch.args, { cwd: home, env: launch.env, stdio: 'pipe', windowsHide: true });
+  const reader = createInterface({ input: child.stdout });
+  let sequence = 0, pending, failure, stderr = '';
+  const closed = new Promise(resolve => child.once('close', resolve));
+  function fail(message) {
+    failure ??= Error(message);
+    pending?.reject(failure);
+  }
+  child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-2000); });
+  child.once('error', () => fail('新版运行时启动失败'));
+  child.stdin.on('error', () => fail('新版运行时通信中断'));
+  child.once('close', (code, signal) => {
+    if (!pending) return;
+    const key = stderr.match(/unknown configuration field .([\w.-]+)./)?.[1];
+    fail('新版运行时提前退出（' + pending.method + '，' + (signal ?? code) + '）' +
+      (key ? '，不兼容的配置项 ' + key : ''));
+  });
+  reader.on('line', line => {
+    let message;
+    try { message = JSON.parse(line); } catch { return; }
+    if (!pending || pending.id !== message.id || message.method) return;
+    if (message.error) fail('新版协议验证失败（' + pending.method + '）');
+    else pending.resolve(message.result);
+  });
+  // Probe requests are sequential. Every exit path settles the in-flight call.
+  async function call(method, params) {
+    if (failure) throw failure;
+    const id = ++sequence;
+    const timer = setTimeout(() => fail('新版协议验证超时（' + method + '）'), 20000);
+    try {
+      return await new Promise((resolve, reject) => {
+        pending = { id, method, resolve, reject };
+        child.stdin.write(JSON.stringify({ id, method, params }) + '\n');
+      });
+    } finally {
+      clearTimeout(timer);
+      pending = undefined;
+    }
+  }
+  try {
+    const init = await call('initialize', {
+      clientInfo: { name: 'boji-update-probe', version: '1' },
+      capabilities: { experimentalApi: true, requiredHumanApproval: true },
+    });
+    if (init.userAgent?.split(' ')[0]?.split('/').at(-1) !== version) throw Error('新版初始化信息不匹配');
+    child.stdin.write('{"method":"initialized"}\n');
+    await probeThreadRoundTrip(call, home);
+    if (launchConnector) {
+      const hooks = await call('hooks/list', { cwds: [home] });
+      const gate = path.join(base, 'app/connector/codex-hook.mjs');
+      if (!hooks.data?.some(row => row.hooks?.some(hook =>
+        hook.eventName === 'preToolUse' && hook.enabled && hook.command?.includes(gate)))) {
+        throw Error('新版运行时未加载 Bot 操作检查');
+      }
+    }
+  } finally {
+    child.stdin.end();
+    const stop = setTimeout(() => child.kill('SIGTERM'), 1000);
+    const kill = setTimeout(() => child.kill('SIGKILL'), 4000);
+    await closed;
+    clearTimeout(stop);
+    clearTimeout(kill);
+    reader.close();
+  }
 }
 async function restartBot(base){
  const{stdout}=await exec('/usr/sbin/lsof',['-t','-iTCP:3600','-sTCP:LISTEN'],{timeout:5000});const pid=Number(stdout.trim());if(!Number.isInteger(pid)||pid<2)throw Error('Bot 主服务进程核对失败');process.kill(pid,'SIGTERM');await sleep(1500);

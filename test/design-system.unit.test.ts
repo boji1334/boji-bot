@@ -6,6 +6,7 @@
  * 另外检查所有 var(--x) 都有定义，改名或删 token 时不会留下悬空引用。
  */
 import { describe, it, expect } from "vitest";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -154,8 +155,19 @@ function lintEdgesJs(file: string): Hit[] {
 }
 
 describe("设计规范", () => {
-  const css = files(".css").filter((f) => !f.startsWith(TOKENS + path.sep));
+  // These two upstream assets have their own palette and layout scales. Pin their
+  // contents separately, so local overrides must stay in the token-checked CSS.
+  const terminal = path.join(UI, "vendor/xterm/xterm.css");
+  const skin = path.join(UI, "vendor/openmaus/theme.css");
+  const css = files(".css").filter((f) => !f.startsWith(TOKENS + path.sep) && f !== terminal && f !== skin);
   const js = files(".js");
+
+  it("终端样式和上游配色与引入的版本一致", () => {
+    const read = (file: string) => fs.readFileSync(file, "utf8").replaceAll("\r\n", "\n");
+    expect(read(terminal)).toBe(read(path.join(UI, "../node_modules/@xterm/xterm/css/xterm.css")));
+    expect(createHash("sha256").update(read(skin)).digest("hex"))
+      .toBe("8b80a1d77126c5ce15961f3753488c675e4e21b9832fc53a90409997d2fe8db6");
+  });
 
   it("内容里的组不描边、不加侧边色条（输入框、浮层玻璃等写明「描边：」理由的除外）", () => {
     expect([...css.flatMap(lintEdgesCss), ...js.flatMap(lintEdgesJs)]).toEqual([]);

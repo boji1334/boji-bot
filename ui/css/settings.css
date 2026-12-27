@@ -68,6 +68,18 @@
 /* 免打扰的起止：两个整点选择 + 中间一条短横，开关和它们隔开一点 */
 .settings .row .range-dash { color: var(--muted); font-variant-numeric: tabular-nums; }
 .settings .row .ctl .pick ~ .switch { margin-left: var(--space-2); }
+.antigravity-pane { margin-top: var(--section-gap); }
+.antigravity-card, .antigravity-login, .antigravity-models { padding: var(--space-4); border: 0; border-radius: var(--r-xl); background: var(--well); }
+.antigravity-card-head, .antigravity-models-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
+.antigravity-meta { margin-top: var(--space-2); color: var(--muted); font: var(--fs-xs) var(--code); overflow-wrap: anywhere; }
+.antigravity-actions { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; margin-top: var(--space-4); }
+.antigravity-test { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-3); color: var(--fg-2); }
+.antigravity-test code { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }
+.antigravity-login { display: grid; gap: var(--space-3); margin-top: var(--space-3); }
+.antigravity-login .field { width: 100%; }
+.antigravity-models { margin-top: var(--space-3); }
+.antigravity-model-list { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-3); }
+.antigravity-model-list code { padding: var(--space-1) var(--space-2); border-radius: var(--r-md); background: var(--pill); color: var(--fg-2); font: var(--fs-xs) var(--code); }
 .settings input.field.num-in { width: 96px; --field-h: var(--ctl-md); text-align: right; font-variant-numeric: tabular-nums; }
 .settings input.field.font-in { width: min(220px, 36vw); --field-h: var(--ctl-md); }
 .settings input.field.key-in { width: min(220px, 36vw); --field-h: var(--ctl-md); }

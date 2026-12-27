@@ -7,7 +7,7 @@ import { watchVisibleMotion } from "../lib/visible-motion.js";
 export function MessageAvatar({ bot, live = false, waiting = false, stopping = false, text = "" }) {
   const target = useRef(null);
   const [visible, setVisible] = useState(false);
-  useEffect(() => watchVisibleMotion(target.current, setVisible), []);
+  useEffect(() => watchVisibleMotion(target.current, setVisible, { staticContent: true }), []);
   const state = !live ? "idle" : waiting ? "waiting" : stopping ? "working" : text ? "replying" : "thinking";
   return html`<span ref=${target} class="reply-avatar" aria-hidden="true" data-bot-id=${bot.id} data-state=${state}>
     ${visible && html`<${BotAvatar} bot=${bot} size=${32} state=${state} lively />`}

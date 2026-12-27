@@ -41,6 +41,10 @@ suite("custom model services with the real gateway", () => {
       seen.push({ path: url, auth, model: body?.model, skill: req.headers["x-modelflare-skill"] as string | undefined, body });
       if (!/^Bearer fixture-(a|b|rotated|image|selection)$/.test(auth)) return json(401, { error: { message: "invalid fixture key" } });
       if (url === "/models") return res.writeHead(200, { "Content-Type": "text/html" }).end("<title>Login</title>");
+      if (url.startsWith("/v1/models?client_version=")) {
+        const service_tiers = auth === "Bearer fixture-b" ? [] : [{ id: "priority", name: "Fast" }];
+        return json(200, { data: ["gpt-6.1-sol", "gpt-image-2"].map(id => ({ id, service_tiers })) });
+      }
       if (url.endsWith("/models")) return json(200, { data: ["gpt-6.1-sol", "gpt-image-2"].map((id) => ({ id })) });
       if (url.endsWith("/images/generations") && body.prompt === "fixture-image-moderation") return json(400, { error: { code: "moderation_blocked", type: "image_generation_user_error", message: "request ID fixture-integration-123", moderation_details: { moderation_stage: "output", categories: ["other"] } } });
       if (url.endsWith("/images/generations")) return body.prompt === "fixture-image-reject" ? json(400, { error: { message: "fixture-image-rejected" } }) : json(200, { data: [{ b64_json: PIXEL }] });
@@ -135,6 +139,56 @@ suite("custom model services with the real gateway", () => {
       await api("/settings", "PUT", { reasoningEffort: "auto" });
       await offerFixtureEfforts(["low", "medium", "high", "xhigh", "max"]);
       await app.modelInfo(true);
+    }
+  });
+
+  it("uses a relay's Fast capability only for the selected conversation and model", async () => {
+    const model = A + "/gpt-6.1-sol";
+    const standard = B + "/gpt-6.1-sol";
+    const image = A + "/gpt-image-2";
+    const route = "/bots/" + botA + "/chat";
+    const modelPath = route + "/model";
+    const groupId = (await api("/groups", "POST", { name: "Fast test", members: [botA, botB] })).data.group.id;
+    const groupPath = "/groups/" + groupId;
+    const preference = (fast: boolean, expectedModel = model) => ({ fast, expectedModel });
+    const requestTier = async () => {
+      const before = seen.length;
+      const reply = await api(route, "POST", { text: "fast fixture" });
+      expect(reply.status).toBe(200);
+      return seen.slice(before).find(s => s.path.endsWith("/chat/completions"))?.body.service_tier;
+    };
+    try {
+      const info = (await api("/models/info?refresh=1")).data.models;
+      expect(info[model].fastServiceTier).toBe("priority");
+      expect(info[standard]?.fastServiceTier).toBeUndefined();
+      expect(info[image]?.fastServiceTier).toBeUndefined();
+
+      expect((await api(modelPath, "PUT", preference(true))).data).toMatchObject({ model: "", fastModels: [model] });
+      expect((await api(route)).data.fastModels).toEqual([model]);
+      expect(await requestTier()).toBe("priority");
+
+      expect((await api(modelPath, "PUT", { model: standard })).status).toBe(200);
+      expect((await api(modelPath, "PUT", preference(true))).status).toBe(409);
+      expect((await api(modelPath, "PUT", preference(true, standard))).status).toBe(400);
+      expect(await requestTier()).toBeUndefined();
+      await api(modelPath, "PUT", { model: image });
+      expect((await api(modelPath, "PUT", preference(true, image))).status).toBe(400);
+      await api(modelPath, "PUT", { model: "" });
+      expect(await requestTier()).toBe("priority");
+
+      await api(groupPath + "/model", "PUT", { botId: botB, model });
+      const group = await api(groupPath + "/model", "PUT", { botId: botA, ...preference(true) });
+      expect(group.status, group.text).toBe(200);
+      const members = (await api(groupPath)).data.memberModels;
+      expect(members.find((row: any) => row.botId === botA)).toMatchObject({ model: "", fastModels: [model] });
+      expect(members.find((row: any) => row.botId === botB).fastModels).toBeUndefined();
+      expect((await api(modelPath, "PUT", preference(false))).status).toBe(200);
+      expect(await requestTier()).toBeUndefined();
+      expect((await api(groupPath)).data.memberModels.find((row: any) => row.botId === botA).fastModels).toEqual([model]);
+    } finally {
+      await api(modelPath, "PUT", { model: "" });
+      await api(modelPath, "PUT", preference(false));
+      await api(groupPath, "DELETE");
     }
   });
 

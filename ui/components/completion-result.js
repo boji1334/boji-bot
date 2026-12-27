@@ -1,3 +1,4 @@
+import { t } from "../lib/i18n.js";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api } from "../lib/api.js";
 import { html } from "./ui.js";
@@ -35,9 +36,9 @@ export function useCompletionResult({ messageId, kind, routeId, rows, loaded, sc
   if (!messageId || detail?.messageId !== messageId || visible === messageId) return null;
   const m = detail.value;
   return html`<aside class="msg-row assistant" data-completion-detail=${messageId}>
-    <div class="msg-author">任务结果</div>
+    <div class="msg-author">${t("chat.resultTitle")}</div>
     ${m ? html`<div class="msg"><${Markdown} text=${m.content} /></div>
       <${DeliveredFiles} files=${m.files} conv=${m.conversationId} canOpen=${canOpen} />`
-      : html`<div class="muted">这条结果已不在当前会话中。</div>`}
+      : html`<div class="muted">${t("chat.resultMissing")}</div>`}
   </aside>`;
 }

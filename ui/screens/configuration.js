@@ -5,5 +5,4 @@ export {NewBotScreen} from "./new-bot.js";
 export {NeedsYouScreen} from "./needs-you.js";
 export {BotAppScreen} from "./bot-app.js";
 export {DiscoverScreen} from "./discover.js";
-export {GroupScreen,GroupSheet} from "./group.js";
 export {Onboarding} from "./onboarding.js";

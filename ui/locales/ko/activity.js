@@ -1,4 +1,7 @@
 export default {
+  commandRunActive: "명령 실행 중 · 총 {count}개",
+  commandRunFinished: "명령 {count}개 실행",
+  commandRunErrors: "{count}개 실패",
   "streamMessageTyping": "답변 출력 중",
   "streamMessageComplete": "이 답변의 출력이 완료되었습니다",
   "streamMessageInterrupted": "출력이 중단되었습니다. 받은 내용이 위에 표시됩니다",
@@ -38,6 +41,7 @@ export default {
   "stepFor": "{step}, 현재까지 {d}",
   "processRecords": "현재 턴의 실행 기록",
   "processCount": "실행 기록 · {count}개",
+  "turnCommands": "이번 턴의 명령 · {count}개",
   "progressHistory": "이전 진행 상황 · {count}개",
   "olderUpdates": "이전 진행 상황 {count}개 보기",
   "olderOperations": "이전 작업 {count}개 보기",

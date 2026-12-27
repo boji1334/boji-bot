@@ -4,7 +4,13 @@
  */
 import { describe, it, expect } from "vitest";
 // @ts-expect-error 前端模块是无类型的原生 ES 模块
-import { parseMarkdown, parseInline, safeHref, linkify } from "../ui/lib/markdown.js";
+import { parseMarkdown, parseInline, safeHref, linkify, tableColumns, tableTsv } from "../ui/lib/markdown.js";
+
+it("aligns measures, retains explicit alignment and exports unformatted spreadsheet cells", () => {
+  const [table] = parseMarkdown("| Run | AP | Δ |\n|---|---|:---:|\n| **A** | 45.2% | -0.5 |\n| =A1 | — | +1.2 |");
+  expect(tableColumns(table).map((c: { align: string }) => c.align)).toEqual(["", "right", "center"]);
+  expect(tableTsv(table)).toBe("Run\tAP\tΔ\nA\t45.2%\t-0.5\n'=A1\t—\t+1.2");
+});
 
 /** 收集 AST 里所有链接地址 */
 function hrefs(node: unknown): string[] {
@@ -30,6 +36,25 @@ describe("Markdown 解析", () => {
       { t: "p", c: ["看："] },
       { t: "code", lang: "py", text: "print(1)", open: true },
     ]);
+  });
+  it("识别紧接段落的 LaTeX 公式和 Markdown 数学块", () => {
+    const delta = String.raw`\Delta = \mathrm{candidate}-\mathrm{reference}`;
+    expect(parseMarkdown(["差值", String.raw`\[`, delta, String.raw`\]`, "$$x^2$$", "继续"].join("\n"))).toEqual([
+      { t: "p", c: ["差值"] },
+      { t: "math", text: delta },
+      { t: "math", text: "x^2" },
+      { t: "p", c: ["继续"] },
+    ]);
+    expect(parseMarkdown("$$\n\\frac{1}{2}\n$$")).toEqual([{ t: "math", text: String.raw`\frac{1}{2}` }]);
+  });
+  it("行内公式保留 TeX，代码、转义和金额继续按原样显示", () => {
+    expect(parseInline(String.raw`用 \(\Delta\) 和 $x_i$。`)).toEqual([
+      "用 ", { t: "math", text: String.raw`\Delta` }, " 和 ", { t: "math", text: "x_i" }, "。",
+    ]);
+    expect(parseInline("`$x$`，$5 到 $10，\\$a$")).toEqual([{ t: "code", text: "$x$" }, "，$5 到 $10，$a$"]);
+    expect(parseInline("$2 x$ 与 $0.95$")).toEqual([{ t: "math", text: "2 x" }, " 与 ", { t: "math", text: "0.95" }]);
+    expect(parseMarkdown("```tex\n$$x$$\n```")).toEqual([{ t: "code", lang: "tex", text: "$$x$$", open: false }]);
+    expect(parseMarkdown("$$未闭合\n\n$$x^2$$")).toEqual([{ t: "p", c: ["$$未闭合"] }, { t: "math", text: "x^2" }]);
   });
   it("列表（有序起始号、嵌套）与引用", () => {
     const [ol, ul, q] = parseMarkdown("3. 甲\n4. 乙\n\n- 一\n  - 一点一\n- 二\n\n> 引用\n> 第二行");

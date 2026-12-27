@@ -1,9 +1,11 @@
 // Bundle the server UI; desktop development keeps the original native modules.
 import { build } from "esbuild";
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync,brotliCompressSync,constants } from "node:zlib";
+import { prepareSenseVoice } from "./prepare-sensevoice.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ui = path.join(root, "ui");
@@ -51,6 +53,10 @@ function preload(file) {
 }
 preload(entry);
 const hints = [...preloaded].map(file => `<link rel="modulepreload" href="/amb/static/${path.relative(output, path.resolve(root, file)).split(path.sep).join("/")}" />`).join("\n  ");
+// Template and unbundled startup changes also need to reach already-open tabs.
+const shell = createHash("sha256").update(html.replaceAll("\r\n", "\n"))
+  .update(await fs.readFile(path.join(ui, "locales/completion.js")))
+  .update(await fs.readFile(path.join(ui, "web-completion/entry.js"))).digest("hex").slice(0, 16);
 let firstStyle = true;
 const bundled = html
   .replace(stylePattern, () => {
@@ -60,7 +66,19 @@ const bundled = html
   })
   .replace(/<script type="importmap">[\s\S]*?<\/script>/, "")
   .replace('src="/amb/static/main.js"', `src="${jsUrl}"`)
-  .replace("</head>", `${hints}\n</head>`);
+  .replace("</head>", `<meta name="amb-web-shell" content="${shell}" />\n  ${hints}\n</head>`);
+await fs.cp(path.join(ui, "locales/completion.js"), path.join(output, "locales/completion.js"));
+await fs.cp(path.join(ui, "web-completion"), path.join(output, "web-completion"), { recursive: true });
+// The standalone notification settings share the source design tokens.
+// Production serves a bundled stylesheet without a separate design tree.
+await build({
+  entryPoints: [path.join(ui, "web-completion/settings.css")],
+  bundle: true,
+  minify: true,
+  outfile: path.join(output, "web-completion/settings.css"),
+});
+await prepareSenseVoice(root);
+await fs.cp(path.join(ui, "voice"), path.join(output, "voice"), { recursive: true });
 await fs.writeFile(path.join(output, "index.html"), bundled);
 const allUrls = [...Object.keys(js.metafile.outputs).filter(file => file.endsWith(".js")).map(file => "/amb/static/" + path.relative(output, path.resolve(root, file)).split(path.sep).join("/")), cssUrl];
 for (const url of allUrls) {
@@ -70,4 +88,8 @@ for (const url of allUrls) {
 }
 console.log("Server UI written to build/web-ui; source UI is unchanged.");
 
-await fs.writeFile(path.join(output,"asset-manifest.json"),JSON.stringify([...new Set([...Object.keys(js.metafile.outputs),...Object.keys(css.metafile.outputs),...allUrls.map(url=>path.join(output,url.slice("/amb/static/".length))+".br")])].map(file=>"/amb/static/"+path.relative(output,path.resolve(root,file)).split(path.sep).join("/")),null,2));
+const voiceAssets = (await fs.readdir(path.join(ui, "voice"), { recursive: true, withFileTypes: true }))
+  .filter(file => file.isFile())
+  .map(file => path.join(output, path.relative(ui, file.parentPath), file.name))
+  .sort();
+await fs.writeFile(path.join(output,"asset-manifest.json"),JSON.stringify([...new Set([...Object.keys(js.metafile.outputs),...Object.keys(css.metafile.outputs),...voiceAssets,...allUrls.map(url=>path.join(output,url.slice("/amb/static/".length))+".br")])].map(file=>"/amb/static/"+path.relative(output,path.resolve(root,file)).split(path.sep).join("/")),null,2));

@@ -91,16 +91,16 @@ describe('connector quick-install bundle', () => {
     expect(() => runtime.readBootstrap(dir)).toThrow();
     const ssh = path.join(dir, '.ssh'); fs.mkdirSync(ssh);
     for (const name of ['id_ed25519', 'id_ed25519_vps192', 'id_rsa', 'id_ed25519.invalid']) { fs.writeFileSync(path.join(ssh, name), 'fixture'); fs.writeFileSync(path.join(ssh, name + '.pub'), 'public'); }
-    const keys = runtime.identityCandidates('http://192.0.2.10:13600', dir);
+    const keys = runtime.identityCandidates('http://192.0.2.43:13600', dir);
     expect(path.basename(keys[0])).toBe('id_ed25519_vps192'); expect(keys).toHaveLength(3);
   });
-  it.skipIf(Number(process.versions.node.split('.')[0]) < 24)('preserves JSON stdout for status and rejects public HTTP without revealing the code', () => {
+  it('preserves JSON stdout for status and rejects public HTTP without revealing the code', () => {
     const cli = path.resolve('connector/cli.mjs');
     expect(execFileSync(process.execPath, [cli, 'status', '--state', dir], { encoding: 'utf8' })).toBe('{"running":false}\n');
     let result: any; try { execFileSync(process.execPath, [cli, 'pair', '--state', dir, '--server', 'http://203.0.113.7:3600', '--code', 'secret-fixture'], { encoding: 'utf8', stdio: 'pipe' }); } catch (e) { result = e; }
     expect(result.status).toBe(1); expect(result.stdout).toBe(''); expect(result.stderr).toContain('HTTPS'); expect(result.stderr).not.toContain('secret-fixture');
   });
-  it.skipIf(Number(process.versions.node.split('.')[0]) < 24)('reports connected only after server authentication and resets on revocation', async () => {
+  it('reports connected only after server authentication and resets on revocation', async () => {
     const server = http.createServer(), wss = new WebSocketServer({ server });
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     const config = { server: 'http://127.0.0.1:' + (server.address() as any).port, id: 'fixture-device', token: 'private-fixture-token', runtime: path.resolve('dsh-runtime') };

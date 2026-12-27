@@ -1,3 +1,4 @@
+import { officeOwnerName } from "../lib/office.js";
 import { useEffect, useState } from "preact/hooks";
 import { html, Icon, IconButton, Notice, Skeleton } from "../components/ui.js";
 import { BotAvatar } from "../components/avatar.js";
@@ -13,6 +14,7 @@ export function OfficeScreen({ bots, botsError, snapshot, error, previews = {}, 
   const lang = useLang();
   const [motion, setMotion] = useState(motionPref);
   const [selected, setSelected] = useState(null);
+  const [ownerStatus, setOwnerStatus] = useState('owner');
   const [visible, setVisible] = useState(document.visibilityState === "visible");
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -60,13 +62,19 @@ export function OfficeScreen({ bots, botsError, snapshot, error, previews = {}, 
       <div class="office-workspace">
       <div class="office-visual">
       <div class="office-room" role="group" aria-label=${t("office.scene")}>
-        <${OfficeScene} agents=${agents} active=${motion && visible && !stale && agents.length > 0} clockAt=${now} selected=${selected} onSelect=${setSelected} />
+        <${OfficeScene} agents=${agents} active=${motion && visible && !stale} clockAt=${now} selected=${selected} onSelect=${setSelected} onOwnerChange=${setOwnerStatus} />
       </div>
       <p class="office-hint">${t("office.hint")}</p>
       ${!bots && !botsError && html`<div class="office-loading"><${Skeleton} w="70%" h="44px" /></div>`}
       ${bots && !bots.length && html`<div class="office-empty"><h2>${t("office.emptyTitle")}</h2><p>${t("office.emptyNote")}</p><button type="button" class="btn primary" onClick=${onNew}>${t("office.create")}</button></div>`}
       </div>
       <aside class="office-team-panel">
+      <button type="button" class="office-owner" aria-pressed=${selected === 'office:boji'}
+        onClick=${() => setSelected(selected === 'office:boji' ? null : 'office:boji')}>
+        <img src="/amb/static/design/bots/boji.png" alt="" width="40" height="40" />
+        <span>${officeOwnerName}<small>${t(`office.${ownerStatus}`)}</small></span>
+        <${Icon} name="chevRight" size="sm" />
+      </button>
       <header class="office-team-heading"><h2>${t("office.roster")}</h2><button type="button" class="btn sm" onClick=${onNew}><${Icon} name="plus" size="sm" />${t("office.create")}</button></header>
       <section class="office-members" aria-label=${t("office.roster")}>
         ${agents.map(({ bot, info, state }) => html`<div class=${`office-station ${state}`} key=${bot.id} data-bot-id=${bot.id} data-state=${state}>

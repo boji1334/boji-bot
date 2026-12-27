@@ -15,6 +15,8 @@ export default {
   "useCustom": "「{id}」を使用",
   "customId": "カスタムモデル ID",
   "none": "利用できるモデルがありません。アカウントでモデルがまだ有効になっていません",
+  speed: "速度",
+  persistentHint: "次のターンから Codex が最長 24 時間作業します。オフにすると元の推論強度に戻ります。",
   effort: {
     name: "推論の強さ",
     auto: "自動",

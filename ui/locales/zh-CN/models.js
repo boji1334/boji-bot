@@ -18,6 +18,8 @@ export default {
   useCustom: "使用「{id}」",
   customId: "自定义模型 ID",
   none: "没有可用模型：你的账户还没有开放模型",
+  speed: "速度",
+  persistentHint: "下一轮由 Codex 持续执行，最长 24 小时。关闭后恢复原推理强度。",
   effort: {
     name: "推理强度",
     auto: "自动",

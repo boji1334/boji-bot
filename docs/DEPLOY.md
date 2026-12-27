@@ -90,3 +90,94 @@ done
 | 有登录页，聊天没有回复 | 在网页验证模型服务 Key、基址、接口类型和模型额度。 |
 
 用于远程管理的 SSH 建议作为独立入口，用密钥和独立访问限制保护。Bot 工作区工具按需开启，仅给所需目录。网页访问令牌相当于该 Bot 实例的管理员权限。
+
+## GPU
+
+公开版可以直接在主站上启用只读 GPU 监控。访问路径为 **已登录浏览器 → Bot 的 GPU 状态接口 → SSH 采样器 → Linux 训练机**。内置模式复用网页访问令牌和 HTTPS 路由。
+
+### 1. 核对训练机
+
+使用能查看目标进程的普通账号，确认机器上有 Python 3、可读的 `/proc` 和工作正常的 `nvidia-smi -q -x`。向机器管理员核对 SSH 主机公钥。配置字段 `hostKeySha256` 使用**服务器主机公钥二进制内容的 SHA-256 十六进制摘要**，长度 64。对管理员提供的、公钥格式为 OpenSSH 的文件可这样计算。
+
+```sh
+node -e "const fs=require('node:fs'),c=require('node:crypto');const b=fs.readFileSync(process.argv[1],'utf8').trim().split(/\s+/)[1];console.log(c.createHash('sha256').update(Buffer.from(b,'base64')).digest('hex'))" ssh_host_ed25519_key.pub
+```
+
+选用与连接实际协商一致的主机密钥。普通 `ssh-keygen -lf` 输出中的 `SHA256:` 字符串用的是另一种编码。
+
+### 2. 写入私有数据目录
+
+在 `AMB_DATA_DIR` 下创建 `remote-terminal.json`，使用自己的主机、账号、端口、摘要与凭据。使用私钥时，`privateKey` 的值为私钥内容，换行按 JSON 规则转义。也可以用 `password` 字段配置密码。以下值均为示例。
+
+```json
+{
+  "host": "gpu.lab.example",
+  "port": 22,
+  "username": "research",
+  "hostKeySha256": "<64-hex-digits>",
+  "privateKey": "<private-key-content>"
+}
+```
+
+该文件仅供 Bot 运行账号读取。macOS 或 Linux 上用 `chmod 600` 设置，Windows 上限制数据目录访问控制列表。若同一机器另有备用地址，可添加 `gpuFallbackHost`，两个入口需匹配同一主机密钥、端口与账号。此配置用于采样，执行工作区在网页的「工作区与设备」里独立绑定。
+
+### 3. 启动和验证
+
+先停止之前的本机进程，再带上原有的执行引擎选项和以下变量启动。
+
+```sh
+AMB_GPU_MONITOR=1 node deploy/start-bot.mjs
+```
+
+PowerShell 使用下面的写法。
+
+```powershell
+$env:AMB_GPU_MONITOR = "1"
+node deploy/start-bot.mjs
+```
+
+- 打开「远程算力终端」或 `/#/terminal`，检查更新时间、显卡数和进程表。已登录的同源浏览器可以读取 `/amb/api/gpu/status`。内置采样器要求配置访问令牌，未登录时状态请求返回 `401`。
+- `unconfigured` 表示配置缺失或格式有误。`retrying` 时核查网络、身份和主机密钥。`stale` 表示最近的样本已过期。更换配置后重启采样进程。
+- 如需让任务规划读取采样快照，可令 `AMB_GPU_CACHE_DIR` 指向仅服务账号可读写的目录。规划器核对主机身份和时间，超过 75 秒的快照将被忽略。
+- 采样器仅在同一系统账号的进程中查找 `LC_BOJI_GPU` 标记。SSH、调度器、容器或进程管理器可能过滤环境变量。标记未传入时只能按账号识别。该标记用于显示归属，身份认证依赖独立的登录和 SSH 配置。
+- 使用 launchd 时，在生成 plist 前设置相同的 `AMB_GPU_MONITOR` 和可选缓存目录。Docker Compose 使用服务目录的 `.env` 设置 `AMB_GPU_MONITOR=1`，把主机配置放在持久化的 `data/` 下。
+
+<img src="assets/screenshots/gpu-dark.webp" width="100%" alt="远程算力终端中的 GPU 指标和按 Bot 标记的进程表">
+
+### 独立采样服务
+
+已有独立监控进程的部署可以用 `node dist/src/web/gpu-server.js`。显式传入与主站一致的 `AMB_DATA_DIR`、精确的 `AMB_GPU_ORIGIN` 和可选的 `AMB_GPU_PORT`（默认 `3603`，回环监听）。在自己的反代中仅将 `/amb/api/gpu/status` 转发至该服务，保留 Cookie 和正确的 Origin。仓库的默认 HTTPS 入口将流量发给主站，因此直接使用前面的内置模式最简便。两种模式选一种即可。
+
+## 启动参数速查
+
+| 参数 | 默认或示例 | 用途 |
+| --- | --- | --- |
+| `AMB_DATA_DIR` | `~/.local/share/boji-bot` | 源码启动器的持久化数据目录。指定时使用绝对路径 |
+| `AMB_UI_PORT` | `3600` | Bot 网页服务端口 |
+| `BOJI_ENTRY_PORT` | `3609` | 本机 HTTPS 入口适配器端口 |
+| `BOJI_PUBLIC_ORIGIN` | `https://bot.example.com` | 公网入口核验的源，包含非标准端口，末尾省略斜杠 |
+| `AMB_MAGPIE_BIN` | 自动寻找构建产物 | 受管模型网关二进制路径 |
+| `AMB_MAGPIE_BASE_URL` | 外部 API 基址 | 设置后走外部网关，密钥用 `AMB_MAGPIE_API_KEY` |
+| `AMB_DEFAULT_MODEL` | 目录中的模型 ID | 缺省对话模型 |
+| `AMB_AGENT` | 启动器为 `off` | 设为 `dsh` 后启用执行能力 |
+| `AMB_AGENT_ENGINE` | `dsh` | 设为 `codex` 使用原生 Codex 引擎 |
+| `AMB_ANTIGRAVITY_BIN` / `AMB_GROK_BIN` | CLI 的绝对路径 | 账号对话适配器，服务进程需有执行权限 |
+| `AMB_GPU_MONITOR` | 关闭 | 设为 `1` 在主站开启只读 GPU 采样 |
+| `AMB_WEB_PUSH_SUBJECT` | 项目联系地址 | Web Push 的站点或邮件联系地址 |
+
+launchd 的环境来自生成的 plist。自定义 CLI 路径等额外变量可以放进服务管理器的私有配置中。只有启动器会自动读取 `ui-token` 并强制回环监听，直接执行 `npm start` 使用 [应用配置](../src/config.ts) 的默认项。容器采用独立的端口映射和目录，详见 [容器部署](../deploy/server/README.md)。
+
+## 本地听写与网页提醒
+
+- 在应用目录执行 `npm run prepare:voice`。首次准备从指定版本的 sherpa-onnx 发布包读取 SenseVoiceSmall，按固定 SHA-256 校验，生成 `ui/voice/v2/model/`。构建机需要联网和带 bzip2 支持的 tar。`npm run build:web` 也会执行该步骤。
+- 识别在浏览器中完成。首次听写需要将模型分块载入浏览器。打开 HTTPS 站点或本机回环地址，授予麦克风权限。浏览器须支持 Worker、WebAssembly 与 AudioWorklet。
+- 先在输入框输入 @ 提及，再点麦克风。可以在转写期间修改文字，也可停止后核对标点和专业词。点击发送时会先处理尾段语音。
+- 手机端按引导启用完成提醒。iPhone 浏览器先将站点加入主屏幕，再从图标进入提醒设置并发送测试通知。浏览器订阅和 iPhone 客户端的 APNs 配置相互独立。[移动端配置](../ios/README.md)
+
+## 升级、备份与恢复
+
+1. 记录部署版本、原始启动参数、子模块版本和正在执行的任务。核对原队列作业号与最新检查点，选择适合停机的窗口。
+2. 停止写入后，备份整个数据目录和额外挂载的工作区。主数据库为 `anymodel.db`。备份还包含网关配置、会话附件、登录凭据和通知状态，需按私有数据保管。
+3. 执行 [源码更新](../README.md#更新与验证)。核对服务端使用的 Node、Go、CLI 和 DSH 运行时。若 Git 工作树有本地修改，先保存这些改动。
+4. 按原配置启动，先验收未登录返回 `401`、登录后能读历史、工作区路径正确，再检查模型、附件和后台任务。恢复训练前用远程作业 ID 确认已有任务。
+5. 回滚时使用对应提交、子模块和升级前的匹配数据副本。先在隔离目录验证，再切换实际部署。凭据与运行数据始终保存在代码仓库外。

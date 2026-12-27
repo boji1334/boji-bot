@@ -7,7 +7,9 @@ export function isChatDeliveryUncertain(error) {
 // Positive delivery evidence only. Never clear an unsent draft just because its
 // wording happens to equal an older message in history.
 export function matchesDraftDelivery(receipt, { messages = [], live = [] } = {}) {
-  if (receipt.status === "failed") return false;
+  // A collaboration needs its server-confirmed request ID, not matching words.
+  if (receipt.status === "failed" || receipt.collaboration) return false;
+  if (receipt.keyedGroup) return !!receipt.id && messages.some(item => item.role === "user" && item.groupRequestId === receipt.id);
   const texts = receipt.texts || [], files = receipt.draft.attachments || [];
   const same = item => {
     const text = String(item.userText ?? item.content ?? item.text ?? "").trim();
@@ -27,7 +29,7 @@ export function matchesDraftDelivery(receipt, { messages = [], live = [] } = {})
       return lines.length === actual.length && actual.every((f, i) => f.path && lines[i].startsWith("[") && lines[i].endsWith(String(f.path).split(/[\\/]/).at(-1) + "]"));
     });
   };
-  if (Number.isFinite(receipt.afterId) && messages.some(m => m.role === "user" && Number(m.id) > receipt.afterId && same(m))) return true;
+  if (Number.isFinite(receipt.afterId) && messages.some(m => m.role === "user" && !m.groupCollaborationId && Number(m.id) > receipt.afterId && same(m))) return true;
   const fresh = item => !!item.id && !receipt.liveIds.includes(item.id) && Number(item.startedAt) >= receipt.at - 2000 && same(item);
   return live.some(turn => fresh(turn) || (turn.interruptions || []).some(fresh));
 }

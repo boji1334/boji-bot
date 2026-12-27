@@ -7,6 +7,7 @@
  * 给人看的文字跟着语言（src/i18n 的 rules.*）；跳过、失败的原因存成代码（RUN_ERROR），显示时再翻。
  */
 import type { OutboxRow, RuleMode, RuleRow, RunRow } from "../store/db.js";
+import { permissionMode, type PermissionPreset } from "../agent/settings.js";
 import { lang as currentLang, tl, type Lang, type MessageKey } from "../i18n/index.js";
 import { describe } from "./schedule.js";
 
@@ -23,14 +24,12 @@ export const RULE_RUN_CAP_MS = 15 * 60_000;
 /** 执行时的审批在「需要你」里等多久，过了就拒绝、这次运行失败 */
 export const RULE_APPROVAL_TTL_MS = 3600_000;
 
-/**
- * 规则会话去掉的工具（只去掉注册了的；插件按 tools.restrict 的规矩过滤）。观察：能改变什么的都去掉，记忆只留 recall，已授权账号只留读取；
- * 执行：上限是可写工作区（决定 12），电脑操作和生图、生视频不给（设计第 7 节：除非规则上开了，3d 不做这个开关）。
- */
-const COMMON_DENY = ["present", "ask_user_question", "task_start", "task_message", "task_list", "rule_create", "rule_update", "background_pause", "generate_image", "generate_video", "media_models", "media_docs"];
+/** 规则通过 task_report 交付，不能递归创建任务或管理其他规则。 */
+const COMMON_DENY = ["present", "task_start", "task_message", "task_list", "rule_create", "rule_update", "background_pause"];
+const MEDIA_TOOLS = ["generate_image", "generate_video", "media_models", "media_docs"];
 export const RULE_DENY: Readonly<Record<"observe" | "act", string[]>> = {
-  observe: [...COMMON_DENY, "remember", "forget", "notion_create_page", "notion_update_page"],
-  act: COMMON_DENY,
+  observe: [...COMMON_DENY, ...MEDIA_TOOLS, "ask_user_question", "remember", "forget", "notion_create_page", "notion_update_page"],
+  act: [...COMMON_DENY, ...MEDIA_TOOLS],
 };
 /** 按前缀拒绝的工具（MCP 的电脑操作，名字随平台变化，没法列全） */
 export const RULE_DENY_PREFIX = ["mcp__computer-use__"];
@@ -41,9 +40,15 @@ export function runMode(rule: Pick<RuleRow, "mode" | "kind">): "observe" | "act"
   return rule.mode === "act" ? "act" : "observe";
 }
 
-/** DSH 的沙箱：观察只读；执行是机器人的预设和可写工作区里取小的（完全权限的机器人也一样，决定 12） */
-export function rulePermission(mode: "observe" | "act", botPreset: string): "read-only" | "workspace-write" {
-  return mode === "observe" || botPreset === "readonly" ? "read-only" : "workspace-write";
+/** 观察只读，执行继承当前工作区权限。 */
+export function rulePermission(mode: "observe" | "act", botPreset: PermissionPreset): string {
+  return mode === "observe" ? "read-only" : permissionMode(botPreset);
+}
+
+export function rulePolicy(mode: "observe" | "act", botPreset: PermissionPreset) {
+  const permission = rulePermission(mode, botPreset);
+  const full = permission === "danger-full-access";
+  return { permission, deny: full ? COMMON_DENY : RULE_DENY[mode], denyPrefix: full ? [] : RULE_DENY_PREFIX };
 }
 
 export interface RuleState {
@@ -156,6 +161,7 @@ export function wouldText(would: string, l: Lang = currentLang()): string {
 
 /** DSH 的沙箱 → 给人看的权限 */
 export function permissionText(p: string, l: Lang = currentLang()): string {
+  if (p === "danger-full-access") return tl(l, "rules.permFull");
   return p === "read-only" ? tl(l, "rules.permReadOnly") : p === "workspace-write" ? tl(l, "rules.permWorkspace") : "";
 }
 

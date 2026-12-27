@@ -1,5 +1,6 @@
 // Authored localization. Keep technical identifiers unchanged.
 export default {
+  reorderHint: "Удерживайте и перетащите аватар для изменения порядка",
   switchLight: "Включить светлую тему",
   switchDark: "Включить тёмную тему",
   localUser: "Локальный пользователь",

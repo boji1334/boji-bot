@@ -49,7 +49,14 @@
 .tier-ticks .on { color: var(--fg); font-weight: var(--fw-medium); }
 .tier .seg { display: flex; width: 100%; }
 .tier .seg button { flex: 1; }
-.tier-foot { margin: 0; padding-top: var(--space-2-5); border-top: 1px solid var(--line-2); text-align: center; font-size: var(--fs-2xs); color: var(--muted); }
+.tier-foot {
+  margin: 0;
+  padding-top: var(--space-2-5);
+  border-top: 1px solid var(--line-2);
+  text-align: center;
+  font-size: var(--fs-2xs);
+  color: var(--muted);
+}
 .tier-foot a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .tier-foot a:hover { color: var(--fg-2); }
 
@@ -63,64 +70,65 @@
 
 /* Compact effort panel: model, one animated control, no second strength setting. */
 .pop.compact-picker {
-  --effort-ink: #b883ff;
+  --effort-ink: var(--desk-effort);
   --effort-edge: color-mix(in srgb, var(--fg) 13%, transparent);
-  border: 1px solid var(--effort-edge); border-radius: 18px;
-  background: var(--glass-pop); box-shadow: 0 12px 32px #0002;
+  border: 1px solid var(--effort-edge); /* 描边：推理设置浮层 */ border-radius: var(--r-3xl);
+  background: var(--glass-pop); box-shadow: 0 12px 32px var(--popover-shade);
 }
-:root[data-theme="light"] .pop.compact-picker { --effort-ink: #7540bc; }
-.reasoning-panel.compact { padding: 10px 12px 12px; overflow: visible; }
-.reasoning-panel.compact .tier { gap: 2px; padding: 0; min-width: 0; }
-.reasoning-panel.compact .tier-head { display: flex; justify-content: center; padding: 0 24px; min-height: 20px; align-items: center; }
+.reasoning-panel.compact { padding: var(--space-2-5) var(--space-3) var(--space-3); overflow: visible; }
+.reasoning-panel.compact .tier { gap: var(--space-0-5); padding: 0; min-width: 0; }
+.reasoning-panel.compact .tier-head { display: flex; justify-content: center; padding: 0 var(--space-6); min-height: 20px; align-items: center; }
 .reasoning-panel.compact .tier-val { font-size: var(--fs-sm); font-weight: var(--fw-semibold); color: var(--effort-ink); }
-.reasoning-panel.compact .tiers-reset { top: 6px; right: 6px; color: var(--muted); }
-.reasoning-panel.compact .tier-model { max-width: 100%; height: 22px; margin: 0 0 6px; font-size: var(--fs-xs); font-weight: var(--fw-medium); }
-.reasoning-panel.compact .effort-note { margin-top: 8px; }
+.reasoning-panel.compact .tiers-reset { top: var(--space-1-5); right: var(--space-1-5); color: var(--muted); }
+.reasoning-panel.compact .tier-model { max-width: 100%; height: 22px; margin: 0 0 var(--space-1-5); font-size: var(--fs-xs); font-weight: var(--fw-medium); }
+.reasoning-panel.compact .effort-note { margin-top: var(--space-2); }
 /* The unselected rail is always neutral. Color, stars and sheen all stop at the knob center. */
 .effort-stops {
-  --stops-h: 28px; --stops-pad: 0px; --stops-knob-bg: #fff; --stops-dot-d: 4px;
-  --stops-dot-bg: color-mix(in srgb, var(--fg) 30%, transparent); --stops-dot-on: #ffffff66;
+  --stops-h: 28px; --stops-pad: 0px; --stops-knob-bg: var(--white); --stops-dot-d: 4px;
+  --stops-dot-bg: color-mix(in srgb, var(--fg) 30%, transparent); --stops-dot-on: var(--effort-tick);
   --effort-filled-end: calc(var(--stops-h) / 2 + var(--stops-run) * var(--stops-at));
   overflow: visible; background: transparent; isolation: isolate;
 }
 .effort-stops:hover { background: transparent; }
 .effort-stops::before {
-  content: ""; position: absolute; inset: 2px 0; border-radius: inherit; pointer-events: none;
+  content: ""; position: absolute; inset: var(--space-0-5) 0; border-radius: inherit; pointer-events: none;
   background: var(--switch-off);
 }
 .effort-stops :is(.stops-fill, .stops-stars), .effort-stops::after {
   clip-path: inset(0 calc(100% - var(--effort-filled-end)) 0 0);
 }
 .effort-stops .stops-fill {
-  inset: 2px 0; transform: none; pointer-events: none;
-  background: radial-gradient(ellipse at calc(10% + var(--stops-at) * 80%) 40%, #d89bff 0%, #9462ed 38%, #3454c8 100%);
-  box-shadow: inset 0 1px 0 #ffffff20;
+  inset: var(--space-0-5) 0; transform: none; pointer-events: none;
+  background: radial-gradient(ellipse at calc(10% + var(--stops-at) * 80%) 40%, var(--effort-light) 0%, var(--effort-violet) 38%, var(--effort-blue) 100%);
+  box-shadow: inset 0 1px 0 var(--effort-gloss);
   transition: clip-path var(--t-base), opacity var(--t-base);
 }
-.effort-stops .stops-knob { z-index: 2; box-shadow: 0 1px 5px #1112; }
-.effort-stops.custom .stops-knob { opacity: 1; background: #f1eef7; }
+.effort-stops .stops-knob { z-index: var(--z-overlay); box-shadow: 0 1px 5px var(--effort-shadow); }
+.effort-stops.custom .stops-knob { opacity: 1; background: var(--effort-custom); }
 .effort-stops.custom .stops-stars { opacity: 0; }
 .effort-stops .stops-stars {
-  position: absolute; inset: 2px 0; overflow: hidden; border-radius: inherit; pointer-events: none;
+  position: absolute; inset: var(--space-0-5) 0; overflow: hidden; border-radius: inherit; pointer-events: none;
   opacity: calc(.3 + var(--stops-at) * .7); transition: clip-path var(--t-base), opacity var(--t-base);
 }
 .stops-stars i {
   position: absolute; left: var(--star-x); top: var(--star-y); width: 2px; height: 2px;
-  border-radius: 50%; background: #fff; box-shadow: 0 0 3px 1px #ffffff60;
-  animation: effort-stars 3.4s ease-in-out var(--star-delay) infinite;
+  border-radius: 50%; background: var(--white); box-shadow: 0 0 3px 1px var(--effort-glow);
+  animation: effort-stars var(--dur-sparkle) var(--ease-in-out) var(--star-delay) infinite;
 }
 .stops-stars i:nth-child(3n) { width: 3px; height: 3px; }
 .effort-stops::after {
-  content: ""; position: absolute; inset: 2px 0; border-radius: inherit; pointer-events: none; opacity: 0;
-  background: linear-gradient(110deg, transparent 10%, #fff4 45%, transparent 70%); background-size: 200% 100%;
+  content: ""; position: absolute; inset: var(--space-0-5) 0; border-radius: inherit; pointer-events: none; opacity: 0;
+  background: linear-gradient(110deg, transparent 10%, var(--effort-sweep) 45%, transparent 70%); background-size: 200% 100%;
   transition: clip-path var(--t-base), opacity var(--t-fast);
 }
 .effort-stops.dragging :is(.stops-fill, .stops-stars), .effort-stops.dragging::after { transition: none; }
-.effort-stops.dragging::after { opacity: 1; animation: effort-sweep .85s linear infinite; }
-.effort-stops.dragging .stops-stars i { animation-duration: 1s; }
-.effort-stops.dragging .stops-knob { box-shadow: 0 0 0 3px #ffffff12, 0 1px 5px #1112; }
-@keyframes effort-stars { 0%, 100% { opacity: .2; transform: translate(0, 1px) scale(.6); } 45% { opacity: .95; transform: translate(6px, -2px) scale(1.15); } }
-@keyframes effort-sweep { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+.effort-stops.dragging::after { opacity: 1; animation: effort-sweep var(--dur-spin) linear infinite; }
+.effort-stops.dragging .stops-stars i { animation-duration: var(--dur-blink); }
+.effort-stops.dragging .stops-knob { box-shadow: 0 0 0 3px var(--effort-drag), 0 1px 5px var(--effort-shadow); /* 描边：拖动中滑块的高亮 */ }
+@keyframes effort-stars { 0%, 100% { opacity: .2; transform: translate(0, 1px) scale(.6); }
+  45% { opacity: .95; transform: translate(6px, -2px) scale(1.15); } }
+@keyframes effort-sweep { from { background-position: 100% 0; }
+  to { background-position: -100% 0; } }
 :root:is([data-motion="reduce"], [data-motion="off"]) .effort-stops :is(.stops-stars i, .stops-knob) { animation: none; transition: none; }
 :root:is([data-motion="reduce"], [data-motion="off"]) .effort-stops::after { animation: none; opacity: 0; }
 
@@ -145,7 +153,16 @@
 .palette li kbd { margin-left: auto; font-family: var(--code); font-size: var(--fs-2xs); color: var(--muted); }
 
 /* —— 共用内容：搜索框、列表项、分组、分隔、空状态、底部操作 —— */
-:is(.pop, .palette) .search { display: flex; align-items: center; gap: var(--space-2); padding: 0 var(--space-3); border-bottom: 1px solid var(--line-2); color: var(--muted); flex: none; transition: color var(--t-fast); }
+:is(.pop, .palette) .search {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-3);
+  border-bottom: 1px solid var(--line-2);
+  color: var(--muted);
+  flex: none;
+  transition: color var(--t-fast);
+}
 :is(.pop, .palette) .search:focus-within { color: var(--fg-2); }
 :is(.pop, .palette) .search input { flex: 1; min-width: 0; background: none; border: 0; outline: none; height: 38px; font-size: var(--fs-md); }
 :is(.pop, .palette) .search input::placeholder { color: var(--placeholder); }
@@ -173,7 +190,13 @@
 }
 :is(.pop, .palette) li.sep { min-height: 0; height: 1px; margin: var(--space-1) var(--space-2); padding: 0; background: var(--line-2); pointer-events: none; }
 /* 两行的项（命令 + 说明、图标 + 标题 + 说明）：上下内边距相同，两行之间 2px，和列表行的标题 / 说明一致 */
-:is(.pop, .palette) li.explained { white-space: normal; padding: var(--space-1-5) var(--space-2); align-items: flex-start; flex-direction: column; gap: var(--space-0-5); }
+:is(.pop, .palette) li.explained {
+  white-space: normal;
+  padding: var(--space-1-5) var(--space-2);
+  align-items: flex-start;
+  flex-direction: column;
+  gap: var(--space-0-5);
+}
 /* Menu 的说明项：[图标] 标题 / 说明两行 [✓] */
 :is(.pop, .palette) li.rich { white-space: normal; padding: var(--space-1-5) var(--space-2); }
 :is(.pop, .palette) li .lead { flex: none; align-self: flex-start; margin-top: 2px; color: var(--ctl-fg); display: inline-flex; }   /* 微调：14px 图标和第一行文字（约 17.5px 行高）居中 */

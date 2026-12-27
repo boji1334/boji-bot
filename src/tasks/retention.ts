@@ -19,30 +19,32 @@ export const WARN_MS = 3 * DAY_MS;
 export const SWEEP_MS = 3600_000;
 
 /** 目录占多大（字节）：不跟链接，最多看 limit 个条目（很大的文件夹算个大概） */
-export function dirBytes(dir: string, limit = 20_000): number {
+export async function dirBytes(dir: string, limit = 20_000): Promise<number> {
   let total = 0;
   let seen = 0;
-  const walk = (d: string) => {
-    let entries: fs.Dirent[];
+  const dirs = [dir];
+  const pending: Promise<void>[] = [];
+  while (dirs.length && seen < limit) {
+    const current = dirs.pop()!;
     try {
-      entries = fs.readdirSync(d, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const e of entries) {
-      if (++seen > limit) return;
-      const p = path.join(d, e.name);
-      if (e.isDirectory()) walk(p);
-      else if (e.isFile()) {
-        try {
-          total += fs.statSync(p).size;
-        } catch {
-          /* 刚被删了 */
+      if (!(await fs.promises.lstat(current)).isDirectory()) continue;
+      const entries = await fs.promises.opendir(current);
+      for await (const e of entries) {
+        const file = path.join(current, e.name);
+        if (e.isDirectory()) dirs.push(file);
+        if (e.isFile()) {
+          pending.push(fs.promises.lstat(file).then(stat => {
+            if (stat.isFile()) total += stat.size;
+          }, () => { /* 扫描期间文件可能已被移走 */ }));
+          if (pending.length === 32) await Promise.all(pending.splice(0));
         }
+        if (++seen >= limit) break;
       }
+    } catch {
+      // 目录刚被清理或不可读，继续统计其余目录。
     }
-  };
-  walk(dir);
+  }
+  await Promise.all(pending);
   return total;
 }
 

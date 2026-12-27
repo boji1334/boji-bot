@@ -22,7 +22,37 @@ import { t, useLang } from "../lib/i18n.js";
 import { NeedsRow } from "../components/needs-row.js";
 import { catalogFold, catalogSeen, latestOf, setCatalogFold, tr } from "../lib/catalog.js";
 import { GroupAvatars } from "../components/group-avatars.js";
+import { backgroundStatuses, watchGroupWork } from "../lib/group-work.js";
 import { useComposerPreview } from "../lib/use-composer-preview.js";
+import { useBotOrder, useBotAvatarDrag } from "../lib/sidebar-bot-order.js";
+
+function GroupThreadContent({ group, bots }) {
+  const [workLabel, setWorkLabel] = useState("");
+  const background = workLabel === "backgroundWorking" || workLabel === "backgroundExternal";
+  const members = group.members.join(",");
+  useEffect(() => watchGroupWork(group, state => {
+    const [key] = backgroundStatuses(state)[0];
+    setWorkLabel(["backgroundWorking", "backgroundExternal", "backgroundPaused", "backgroundWaiting", "backgroundQueued"].includes(key) ? key : "");
+  }), [group.id, members, group.collaborationEnabled]);
+
+  const botById = id => bots.find(bot => bot.id === id);
+  const current = group.currentIds?.length ? group.currentIds : [group.current].filter(Boolean);
+  const who = botById(group.last?.botId)?.name;
+  const last = group.last ? `${who ? `${who}: ` : ""}${group.last.text.replace(/^⚠️\s*/, "").replace(/\s+/g, " ")}` : t("group.noMessages");
+  const reply = group.running && current.length ? t("group.working", { name: current.map(id => botById(id)?.name || id).join(", ") }) : "";
+  const label = workLabel ? t(`group.work.${workLabel}`) : "";
+  return html`<span class="avatar-wrap">
+    <${GroupAvatars} bots=${group.members.map(botById).filter(Boolean)} size=${44} pile />
+    ${(background || group.running) && html`<span class=${background ? "working-dot group-task-light" : "working-dot"} title=${label || t("sidebar.working")} aria-hidden="true"></span>`}
+  </span>
+  <span class="body">
+    <span class="line"><span class="title">${group.name}</span>${group.last?.at && html`<span class="when num">${fmtAgo(group.last.at)}</span>`}</span>
+    <span class="line">
+      ${label && html`<span class="group-task-label" data-work=${workLabel}>${label}</span>`}
+      <${ThreadSnippet} kind="group" id=${group.id} fallback=${reply || (background ? "" : last)} />
+    </span>
+  </span>`;
+}
 
 function ThreadSnippet({ kind, id, fallback }) {
   const draft = useComposerPreview(kind, id);
@@ -106,6 +136,7 @@ export function Sidebar({ bots, botsError, reloadBots, selectedId, view, preview
   const [renaming, setRenaming] = useState("");
   const [renameText, setRenameText] = useState("");
   const root = useRef(null);
+  const listRef = useRef(null);
   const searchRef = useRef(null);
   const renameRef = useRef(null);
   useEffect(() => {
@@ -137,13 +168,16 @@ export function Sidebar({ bots, botsError, reloadBots, selectedId, view, preview
       failed(e);
     }
   };
-  const groupBots = (g) => g.members.map((id) => (bots || []).find((b) => b.id === id)).filter(Boolean);
 
   const draft = useStore(newBotDraft);
-  const botRows = useListPresence(bots);
+  const { ordered, move } = useBotOrder(bots);
+  const botRows = useListPresence(ordered);
   const groupRows = useListPresence(groupsLoaded ? groups : null);
   const needle = q.trim().toLowerCase();
   const list = botRows.filter(({ item: b }) => !needle || b.name.toLowerCase().includes(needle) || (previews[b.id]?.text || "").toLowerCase().includes(needle));
+  const sortable = list.filter((row) => row.state !== "leave");
+  const canReorder = sortable.length >= 2 && !renaming;
+  const { drag, start, pointerDownCapture, clickCapture } = useBotAvatarDrag(listRef, canReorder, move);
   const shownGroups = groupRows.filter(({ item: g }) => !needle || g.name.toLowerCase().includes(needle));
   // 新行可能在列表下面看不见的地方：滚过去
   const entered = [...botRows, ...groupRows].filter((r) => r.state === "enter").map((r) => r.item.id).join();
@@ -169,7 +203,8 @@ export function Sidebar({ bots, botsError, reloadBots, selectedId, view, preview
     <button type="button" class=${`office-nav${view === "terminal" ? " sel" : ""}`} aria-current=${view === "terminal" ? "page" : undefined} onClick=${onTerminal}>
       <${Icon} name="code" size="md" /><span>${t("custom.terminal.title")}</span>
     </button>
-    <nav class="side-list" aria-label=${t("sidebar.list")}>
+    <nav class=${`side-list${drag ? " bot-reordering" : ""}`} ref=${listRef} aria-label=${t("sidebar.list")}
+      onPointerDownCapture=${pointerDownCapture} onClickCapture=${clickCapture}>
       <${NeedsRow} count=${needs.n} on=${view === "needs"} onClick=${onNeeds} />
       ${catalog.length > 0 && !needle && html`<button type="button" class=${`thread${view === "discover" ? " sel" : ""}`} aria-current=${view === "discover" ? "page" : undefined} onClick=${onDiscover}>
         <span class="thread-icon"><${Icon} name="spark" size="md" /></span>
@@ -194,13 +229,25 @@ export function Sidebar({ bots, botsError, reloadBots, selectedId, view, preview
         const pv = previews[b.id],done=finished[b.id]?.unread?finished[b.id]:null;
         const menuOpen = !!(ctx && ctx.el && ctx.bot.id === b.id);
         const rowFx = rowState === "enter" ? " anim-fade-in" : rowState === "leave" ? " anim-fade-out" : "";
-        return html`<div class=${`thread-item${rowFx}`} key=${b.id} inert=${rowState === "leave" || undefined}>
+        const canDrag = canReorder && rowState !== "leave";
+        const dropSide = drag?.target?.id === b.id ? (drag.target.after ? "after" : "before") : undefined;
+        return html`<div class=${`thread-item${rowFx}`} key=${b.id} inert=${rowState === "leave" || undefined}
+          data-sort-bot=${canDrag ? b.id : undefined} data-sort-source=${drag?.id === b.id || undefined} data-sort-drop=${dropSide}>
           <button type="button" class=${`thread bot-hover${sel && rowState !== "leave" ? " sel" : ""}`} aria-current=${sel ? "page" : undefined}
+            aria-keyshortcuts=${canDrag ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
+            onKeyDown=${canDrag ? (e) => {
+              if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !["ArrowUp", "ArrowDown"].includes(e.key)) return;
+              e.preventDefault();
+              const after = e.key === "ArrowDown";
+              const target = sortable[sortable.findIndex((row) => row.item.id === b.id) + (after ? 1 : -1)];
+              if (target) move(b.id, target.item.id, after);
+            } : undefined}
             onClick=${() => onSelect(b.id)} onContextMenu=${(e) => { e.preventDefault(); setCtx({ bot: b, x: e.clientX, y: e.clientY }); }}>
-            <span class="avatar-wrap"><${BotAvatar} bot=${b} size=${44} greet=${rowState === "enter"} state=${n > 0 ? "waiting" : working[b.id] ? "working" : "idle"} />${working[b.id] && html`<span class="working-dot" title=${t("sidebar.working")}></span>`}</span>
+            <span class=${`avatar-wrap${canDrag ? " bot-sort-handle" : ""}`} title=${canDrag ? t("sidebar.reorderHint") : undefined}
+              onPointerDown=${canDrag ? (e) => start(e, b.id) : undefined} onDragStart=${canDrag ? (e) => e.preventDefault() : undefined}><${BotAvatar} bot=${b} size=${44} greet=${rowState === "enter"} state=${n > 0 ? "waiting" : working[b.id] ? "working" : "idle"} />${working[b.id] && html`<span class="working-dot" title=${t("sidebar.working")}></span>`}</span>
             <span class="body">
               <span class="line"><span class="title">${b.name}</span>${done&&html`<span class=${`finish-badge ${done.kind}`} title=${completionLabel(done)} aria-label=${completionLabel(done)}><${Icon} name=${done.kind==='attention'?'alert':'check'} size="xs" /></span>`}${pv?.at && html`<span class="when num">${fmtAgo(pv.at)}</span>`}</span>
-              <span class="line"><${ThreadSnippet} key=${"chat:" + b.id} kind="chat" id=${b.id} fallback=${nd?.line || (working[b.id] ? t(background[b.id]&&!foreground[b.id]?"custom.progress.background":"sidebar.workingNow") : pv?.text || t("sidebar.noChats"))} />${n > 0 && html`<span class="badge count" title=${t("sidebar.needs", { count: n })}>${n}</span>`}</span>
+              <span class="line"><${ThreadSnippet} key=${"chat:" + b.id} kind="chat" id=${b.id} fallback=${nd?.line || (working[b.id] ? t(background[b.id]&&!foreground[b.id]?"custom.progress.background":"sidebar.workingNow") : b.settings?.paused ? t("group.work.backgroundPaused") : pv?.text || t("sidebar.noChats"))} />${n > 0 && html`<span class="badge count" title=${t("sidebar.needs", { count: n })}>${n}</span>`}</span>
             </span>
           </button>
           <${IconButton} icon="more" class="thread-more" label=${t("sidebar.moreFor", { name: b.name })} aria-haspopup="menu" aria-expanded=${menuOpen}
@@ -212,18 +259,12 @@ export function Sidebar({ bots, botsError, reloadBots, selectedId, view, preview
       ${bots && shownGroups.length > 0 && html`<div class="side-group"><span class="t-label">${t("custom.workbench.teams")}</span><span class="side-group-count">${shownGroups.length}</span></div>`}
       ${bots && shownGroups.map(({ item: g, state: rowState }) => {
         const sel = view === "group" && g.id === groupId && rowState !== "leave";
-        const who = g.last?.botId ? (bots.find((b) => b.id === g.last.botId)?.name ?? "") : "";
-        const line = g.running && (g.currentIds?.length || g.current) ? t("group.working", { name: (g.currentIds?.length ? g.currentIds : [g.current]).map((id) => bots.find((b) => b.id === id)?.name || id).join(", ") }) : g.last ? `${who ? `${who}: ` : ""}${g.last.text.replace(/^⚠️\s*/, "").replace(/\s+/g, " ")}` : t("group.noMessages");
         const menuOpen = !!(groupCtx && groupCtx.el && groupCtx.group.id === g.id);
         const rowFx = rowState === "enter" ? " anim-fade-in" : rowState === "leave" ? " anim-fade-out" : "";
         return html`<div class=${`thread-item${rowFx}`} key=${"g" + g.id} inert=${rowState === "leave" || undefined}>
           <button type="button" class=${`thread${sel ? " sel" : ""}`} aria-current=${sel ? "page" : undefined}
             onClick=${() => onSelectGroup(g.id)} onContextMenu=${(e) => { e.preventDefault(); setGroupCtx({ group: g, x: e.clientX, y: e.clientY }); }}>
-            <span class="avatar-wrap"><${GroupAvatars} bots=${groupBots(g)} size=${44} pile />${g.running && html`<span class="working-dot" title=${t("sidebar.working")}></span>`}</span>
-            <span class="body">
-              <span class="line"><span class="title">${g.name}</span>${g.last?.at && html`<span class="when num">${fmtAgo(g.last.at)}</span>`}</span>
-              <span class="line"><${ThreadSnippet} key=${"group:" + g.id} kind="group" id=${g.id} fallback=${line} /></span>
-            </span>
+            <${GroupThreadContent} group=${g} bots=${bots} />
           </button>
           <${IconButton} icon="more" class="thread-more" label=${t("sidebar.moreFor", { name: g.name })} aria-haspopup="menu" aria-expanded=${menuOpen}
             onClick=${(e) => { const el = e.currentTarget; setGroupCtx((c) => (c && c.el && c.group.id === g.id ? null : { group: g, el })); }} />

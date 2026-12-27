@@ -1,0 +1,42 @@
+// Called by test-group-status-browser with its local runtime; never sends to a real group.
+import assert from 'node:assert/strict';
+export async function checkGroupFollowupOrder({ page, context, origin, group, replySessions, finishReply, completedReplies, check }) {
+  const box = page.locator('.composer textarea'), log = page.locator('.chat-col');
+  const say = async text => { await box.fill(text); await page.locator('.composer .send:not(.stop)').click(); await user(text).waitFor(); };
+  const user = text => log.locator('.msg-row.user .msg').getByText(text, {exact:true});
+  const prose = text => log.locator('.live-reply-timeline').getByText(text, {exact:true});
+  const after = async (earlier, later) => later.evaluate((b,a) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING), await earlier.elementHandle());
+  const priorLabel = row => row.locator('xpath=ancestor::*[contains(@class,"msg-row")][1]').locator('[data-group-previous="progress"]');
+  const command = (id,at,status='running') => ({id,at,status,kind:'tool',title:'bash',summary:id,input:JSON.stringify({cmd:id})});
+  const tool = text => log.locator('.command-run > summary').filter({hasText:text});
+  const first='@所有人 开始本地排序验收', follow='@成员甲 排序追问一', second='@成员甲 排序追问二';
+  const existingAnswers = completedReplies.get('default') || 0;
+  const saved = n => log.locator('.msg-row.assistant:not(.live)').filter({has:page.getByText(`已完成 default ${n}`,{exact:true})});
+  const oldPrefix='第一轮已读', growth='。追问后的同段进度', tail='。第二次追问后的进度';
+  await page.setViewportSize({width:1440,height:950});
+  await say(first); await page.locator('.group-running').getByText('成员甲',{exact:true}).waitFor(); await page.locator('.group-running').getByText('成员乙',{exact:true}).waitFor();
+  const a=replySessions.get('default'), b=replySessions.get('second');
+  const native={id:'followup-stream',turnId:'native-fixture',phase:'commentary',at:Date.now(),status:'streaming'};
+  const stream=(delta,offset,version)=>a.apply({type:'assistant.stream',update:{...native,delta,offset,version}});
+  await stream(oldPrefix,0,1);const op=command('before-followup-order',Date.now());await a.apply({type:'activity',step:op});
+  await prose(oldPrefix).waitFor();await tool(op.id).click();await tool(op.id).evaluate(el=>{window.__beforeFollowup=el.parentElement});
+  await say(follow);await log.locator('[data-group-followup-queue]').getByText(/成员甲/).waitFor();
+  await stream(growth,oldPrefix.length,2);await prose(growth).waitFor();
+  const nextOp=command('after-followup-order',Date.now());await a.apply({type:'activity',step:nextOp});await tool(nextOp.id).waitFor();
+  await b.apply({type:'interim',text:'乙的上一轮也继续'});await prose('乙的上一轮也继续').waitFor();
+  await a.apply({type:'activity',step:{...op,status:'ok',output:'finished',exitCode:0}});
+  check('Follow-up separates a growing native paragraph and the new tool; the original tool stays open in place', await after(prose(oldPrefix),user(follow)) && await after(tool(op.id),user(follow)) && await after(user(follow),prose(growth)) && await after(user(follow),tool(nextOp.id)) && await tool(op.id).evaluate(el=>el.parentElement===window.__beforeFollowup && el.parentElement.open));
+  check('Later output from both old turns is explicitly labelled and controls are not duplicated',await priorLabel(prose(growth)).isVisible() && await priorLabel(prose('乙的上一轮也继续')).isVisible() && await log.locator('.group-turn-stop').count()===2 && await log.locator('.chat-turn-status').count()===2);
+  const res=await context.request.post(`${origin}/amb/api/groups/${group.id}/messages`,{data:{text:second}});assert(res.ok());await user(second).waitFor();
+  await stream(tail,(oldPrefix+growth).length,3);await prose(tail).waitFor();
+  check('A second client can post another question without reattaching; each suffix follows its own question',await after(user(follow),prose(growth)) && await after(prose(growth),user(second)) && await after(user(second),prose(tail)));
+  await page.setViewportSize({width:390,height:844});await page.reload({waitUntil:'domcontentloaded'});await prose(tail).waitFor();
+  check('Mobile refresh restores the three native text slices exactly once',await after(prose(oldPrefix),user(follow)) && await after(user(follow),prose(growth)) && await after(user(second),prose(tail)) && await log.locator('[data-assistant-message="followup-stream"]').count()===3 && await log.evaluate(el=>el.scrollWidth<=el.clientWidth+2));
+  finishReply.get('default')();await saved(existingAnswers+1).locator('[data-group-previous="result"]').waitFor();
+  const newReply=replySessions.get('default');assert.notEqual(newReply,a);
+  await newReply.apply({type:'stream.update',text:'真正回答新问题'});await prose('真正回答新问题').waitFor();
+  check('The saved old receipt is labelled and the real next turn is a distinct unlabelled answer below the question',await after(user(second),prose('真正回答新问题')) && await priorLabel(prose('真正回答新问题')).count()===0 && await saved(existingAnswers+1).count()===1);
+  finishReply.get('default')();finishReply.get('second')();await page.locator('.group-running').waitFor({state:'detached'});await saved(existingAnswers+2).waitFor();
+  await page.reload({waitUntil:'domcontentloaded'});await saved(existingAnswers+1).locator('[data-group-previous="result"]').waitFor();
+  check('Settlement, reload and a queue drain leave one copy of each receipt and no stale live row',await saved(existingAnswers+2).locator('[data-group-previous]').count()===0 && await log.locator('.msg-row.live,[data-group-followup-queue]').count()===0 && await user(follow).count()===1 && await user(second).count()===1);
+}

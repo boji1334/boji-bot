@@ -10,13 +10,10 @@ import type { Message } from "../store/db.js";
 
 const log = logger("web-timeline");
 
-/** Active turns replace only their own messages, never an independent task report. */
+/** The saved input remains in its chronological position. Only the exact live reply is replaced. */
 export function visibleChatMessages(messages: Message[], turns: LiveTurn[]): Message[] {
-  const cut = turns[0]?.afterMessageId ?? Infinity;
-  return messages.filter(m => m.id <= cut || !turns.some(t =>
-    t.messageId === m.id || t.interruptions.some(input => input.messageId === m.id) ||
-    (m.role === "user" && m.content === t.userText && m.createdAt >= t.startedAt) ||
-    (m.role === "assistant" && !t.messageId && !!t.text && t.text === m.content && m.createdAt >= t.startedAt)));
+  const activeReplies = new Set(turns.filter(t => !t.steered).map(t => t.messageId));
+  return messages.filter(m => m.role !== "assistant" || !activeReplies.has(m.id));
 }
 
 export interface LivePrompt {
@@ -31,11 +28,14 @@ export interface LiveSnapshot {
   id: string;
   startedAt: number;
   userText: string;
+  userMessageId?: number;
   userFiles?: ShownFile[];
   /** 模型在回合中间说的话（按说的顺序），显示在 text 前面 */
   interim: string[];
+  interimMarks?: { at: number }[];
   assistantMessages?: AssistantTextMessage[];
   text: string;
+  textAt?: number;
   steps: ActivityStep[];
   prompts: LivePrompt[];
   files: ShownFile[];
@@ -43,10 +43,12 @@ export interface LiveSnapshot {
   stopping: boolean;
   /** 这条并进了它前面那条正在进行的处理：没有自己的回复，回复在前面那条里 */
   steered: boolean;
+  queued?: boolean;
   interruptions: ReplyInterruption[];
 }
 
 type Listener = (event: string, data: unknown) => void;
+type Positioned<T> = T & { timelineAt: number };
 
 /**
  * 网页控制台的一条消息，从收到到回复结束（排队、等代理启动、流式回复都算）。
@@ -55,13 +57,16 @@ type Listener = (event: string, data: unknown) => void;
  * 以及切走再切回、刷新之后接上来的界面。
  */
 export class LiveTurn implements ReplySession {
+  followup?: import("../core/runtime.js").FollowupControl;
   readonly id = crypto.randomUUID();
   readonly startedAt = Date.now();
   text = "";
+  private textAt?: number;
   userFiles: ShownFile[] = [];
   readonly interim: string[] = [];
-  readonly assistantMessages = new Map<string, AssistantTextMessage>();
-  readonly steps = new Map<string, ActivityStep>();
+  private readonly interimMarks: { at: number }[] = [];
+  readonly assistantMessages = new Map<string, Positioned<AssistantTextMessage>>();
+  readonly steps = new Map<string, Positioned<ActivityStep>>();
   readonly prompts: LivePrompt[] = [];
   readonly files: ShownFile[] = [];
   stopping = false;
@@ -69,6 +74,7 @@ export class LiveTurn implements ReplySession {
   steered = false;
   done = false;
   messageId?: number;
+  userMessageId?: number;
   interruptions: ReplyInterruption[] = [];
   /** Captured when a new input arrives, not when its acknowledgement comes back. */
   steerParent?: LiveTurn;
@@ -76,6 +82,7 @@ export class LiveTurn implements ReplySession {
   /** 停止按钮：交给 runtime.handle 的 signal（排队中的也能停） */
   readonly abort = new AbortController();
   private subs = new Set<Listener>();
+  private lastTimelineAt = 0;
 
   constructor(
     readonly conversationId: string,
@@ -85,6 +92,18 @@ export class LiveTurn implements ReplySession {
     public afterMessageId: number,
   ) {}
 
+  markUserStored(messageId: number): void {
+    if (this.userMessageId === messageId) return;
+    this.userMessageId = messageId;
+    this.emit("user-stored", { messageId });
+  }
+
+  private nextTimelineAt(at = Date.now()): number {
+    // Preserve arrival order when several distinct rows start in the same millisecond.
+    this.lastTimelineAt = Math.max(at, this.lastTimelineAt + 0.001);
+    return this.lastTimelineAt;
+  }
+
   async apply(op: OutboundOp): Promise<void> {
     if (this.done) return;
     if (op.type === "assistant.stream") {
@@ -92,27 +111,44 @@ export class LiveTurn implements ReplySession {
       const previous = this.assistantMessages.get(key);
       const message = mergeAssistantText(previous, op.update);
       if (message === previous) return;
-      this.assistantMessages.set(key, message);
+      const timelineAt = previous?.timelineAt ?? this.nextTimelineAt(message.at);
+      this.assistantMessages.set(key, { ...message, timelineAt });
       // Completed commentary is already present in interim. Keep live state
       // proportional to recent final replies rather than a multi-hour goal.
       if (this.assistantMessages.size > 128) this.assistantMessages.delete(this.assistantMessages.keys().next().value!);
-      return this.emit("assistant", op.update);
+      return this.emit("assistant", { ...op.update, timelineAt });
     }
-    if (op.type === "stream.finish") this.assistantMessages.clear();
     if (op.type === "text" && op.ack) {
       this.steered = true;
       this.messageId = op.messageId;
+      if (op.messageId) this.markUserStored(op.messageId);
       this.steerParent?.acceptInterruption(this);
       this.text = op.text;
       return this.emit("text", { text: op.text, final: true, ack: true, messageId: op.messageId });
     }
     if (op.type === "stream.finish" && op.messageId) this.messageId = op.messageId;
-    if (op.type === "stream.update" || op.type === "stream.finish" || op.type === "text") this.text = op.text;
-    else if (op.type === "interim") {
-      this.interim.push(op.text);
-      for (const [key, message] of this.assistantMessages) if (message.phase === "commentary" && message.status === "complete") this.assistantMessages.delete(key);
+    if (op.type === "stream.update" || op.type === "stream.finish" || op.type === "text") {
+      const matching = [...this.assistantMessages.values()].findLast(message => message.phase === "final_answer" && message.text.trim() === op.text.trim());
+      const lastInterim = this.interim.at(-1) === op.text ? this.interimMarks.at(-1)?.at : undefined;
+      this.textAt = op.text ? matching?.timelineAt ?? lastInterim ?? this.textAt ?? this.nextTimelineAt() : undefined;
+      this.text = op.text;
+      if (op.type === "stream.finish") this.assistantMessages.clear();
     }
-    else if (op.type === "activity") this.steps.set(op.step.id, op.step);
+    else if (op.type === "interim") {
+      const matching = [...this.assistantMessages.entries()].findLast(([, message]) =>
+        message.phase === "commentary" && message.status === "complete" && message.text.trim() === op.text.trim());
+      const mark = { at: matching?.[1].timelineAt ?? this.nextTimelineAt() };
+      this.interim.push(op.text);
+      this.interimMarks.push(mark);
+      if (matching) this.assistantMessages.delete(matching[0]);
+      return this.emit("interim", { text: op.text, at: mark.at });
+    }
+    else if (op.type === "activity") {
+      const timelineAt = this.steps.get(op.step.id)?.timelineAt ?? this.nextTimelineAt(op.step.at);
+      const step = { ...op.step, timelineAt };
+      this.steps.set(step.id, step);
+      return this.emit("activity", step);
+    }
     else if (op.type === "file" || op.type === "presented") {
       // 回合中已经显示过的（presented），结束时的 file 不再显示一遍
       if (this.files.some((f) => f.path === op.path)) return;
@@ -123,7 +159,7 @@ export class LiveTurn implements ReplySession {
       this.prompts.push({ kind: op.kind, prompt: op.prompt, requestId: op.requestId, code: op.code });
     }
     const ev = opEvent(op);
-    if (ev) this.emit(ev[0], ev[1]);
+    if (ev) this.emit(ev[0], ev[0] === "text" ? { ...ev[1] as object, at: this.textAt } : ev[1]);
   }
 
   acceptInterruption(input: LiveTurn): void {
@@ -144,15 +180,19 @@ export class LiveTurn implements ReplySession {
       id: this.id,
       startedAt: this.startedAt,
       userText: this.userText,
+      ...(this.userMessageId === undefined ? {} : { userMessageId: this.userMessageId }),
       userFiles: [...this.userFiles],
       interim: [...this.interim],
+      ...(this.interimMarks.length ? { interimMarks: [...this.interimMarks] } : {}),
       ...(this.assistantMessages.size ? { assistantMessages: [...this.assistantMessages.values()] } : {}),
       text: this.text,
+      ...(this.textAt === undefined ? {} : { textAt: this.textAt }),
       steps: [...this.steps.values()],
       prompts: [...this.prompts],
       files: [...this.files],
       stopping: this.stopping,
       steered: this.steered,
+      ...(this.followup?.promote && !this.steered ? { queued: true } : {}),
       interruptions: [...(this.interruptions ?? [])],
     };
   }
@@ -242,7 +282,7 @@ export class LiveTurns {
         : messages.find((m) => m.role === "user" && m.id > t.afterMessageId && m.createdAt >= marker.startedAt && m.content === marker.userText && !used.has(m.id));
       if (!user) throw new Error("No saved user input for live timeline");
       used.add(user.id);
-      return { ...marker, messageId: user.id, userText: user.content };
+      return { ...marker, messageId: user.id, userText: user.inputText ?? user.content };
     });
     this.store.setReplyInterruptions(t.conversationId, messageId, markers);
     t.messageId = messageId;

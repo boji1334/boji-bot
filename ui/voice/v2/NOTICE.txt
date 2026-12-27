@@ -1,0 +1,10 @@
+SenseVoiceSmall is developed by FunAudioLLM and Alibaba Group. The packaged
+ONNX weights are from the sherpa-onnx v1.12.36 SenseVoiceSmall browser release
+and are distributed under the FunASR Model Open Source License Agreement.
+https://github.com/FunAudioLLM/SenseVoice
+https://github.com/k2-fsa/sherpa-onnx/releases/tag/v1.12.36
+
+The browser runtime uses sherpa-onnx (Apache-2.0), ONNX Runtime (MIT), and
+Silero VAD (MIT). License texts are in the licenses directory.
+https://github.com/snakers4/silero-vad
+https://github.com/microsoft/onnxruntime

@@ -90,7 +90,7 @@ function outcomeLine(r: ExportedTaskRun): string {
 export function taskMarkdown(
   task: { title: string; stage: Stage; spentUsd: number; budgetUsd: number; folder: string; latest: string },
   origin: { channel: string; at: number; text: string } | undefined,
-  runs: ExportedTaskRun[],
+  runs: Iterable<ExportedTaskRun>,
   tz: string,
   now: number,
 ): string {
@@ -103,14 +103,15 @@ export function taskMarkdown(
   if (task.latest) out.push(`- ${tr("tasks.exportLatest")}: ${task.latest}`);
   out.push(`- ${tr("tasks.exportedAt", { time: stampOf(now, tz) })}`, "");
   if (origin?.text) out.push(quote(origin.text), "");
-  runs.forEach((r, i) => {
+  let index = 0;
+  for (const r of runs) {
     const mins = r.startedAt ? Math.max(1, Math.round(((r.endedAt || now) - r.startedAt) / 60_000)) : 0;
     const cause = tMaybe(`tasks.exportCause_${r.cause}`) ?? r.cause;
-    const title = [tr("tasks.exportRun", { n: i + 1 }), cause, stampOf(r.queuedAt, tz), mins ? tr("tasks.exportMinutes", { count: mins }) : "", cost(r.costUsd)].filter(Boolean).join(" · ");
+    const title = [tr("tasks.exportRun", { n: ++index }), cause, stampOf(r.queuedAt, tz), mins ? tr("tasks.exportMinutes", { count: mins }) : "", cost(r.costUsd)].filter(Boolean).join(" · ");
     out.push(`## ${title}`, "", outcomeLine(r), "");
     if (r.summary && oneLine(r.summary) !== oneLine(r.message)) out.push(r.summary.trim(), "");
     if (r.steps.length) out.push(...stepLines(r.steps), "");
-  });
+  }
   return out.join("\n").trimEnd() + "\n";
 }
 

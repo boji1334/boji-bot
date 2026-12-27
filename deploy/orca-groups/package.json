@@ -1,0 +1,14 @@
+{
+  "name": "boji-orca-group-builder",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "esbuild": "0.28.2",
+    "remark-gfm": "4.0.1",
+    "remark-parse": "11.0.0",
+    "smol-toml": "1.9.1",
+    "unified": "11.0.5",
+    "zod": "4.6.7",
+    "tar": "7.5.11"
+  }
+}

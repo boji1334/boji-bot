@@ -5,24 +5,26 @@ import {notify} from './notify.js';
 import {t} from './i18n.js';
 import {successfulReply,createCompletionTracker} from './completion-state.js';
 import {armCompletionSound,playCompletionSound} from './completion-sound.js';
-import {ANIMAL_ART} from './bot-animal-art.js';
-import {botIdentity} from './bot-identity.js';
 
-const STORAGE_SLOT='boji-completions-v1',tracker=createCompletionTracker(),pending=new Map();
-function read(){try{const d=JSON.parse(localStorage.getItem(STORAGE_SLOT)||'{}');return {seen:Array.isArray(d.seen)?d.seen.filter(x=>typeof x==='string').slice(-200):[],entries:d.entries&&typeof d.entries==='object'?d.entries:{}};}catch{return {seen:[],entries:{}};}}
+const KEY='boji-completions-v1',tracker=createCompletionTracker(),pending=new Map();
+function read(){try{const d=JSON.parse(localStorage.getItem(KEY)||'{}');return {seen:Array.isArray(d.seen)?d.seen.filter(x=>typeof x==='string').slice(-200):[],entries:d.entries&&typeof d.entries==='object'?d.entries:{}};}catch{return {seen:[],entries:{}};}}
 export const completions=createStore(read().entries);
+export const viewedConversation=createStore(undefined);
 const inFlight=new Set(),history=new Map(),baselines=new Map();let names={},baseTitle=document.title;
 export function rememberCompletionHistory(botId,chat){const m=(chat.messages||[]).findLast(item=>item.role==='assistant');if(m)history.set(botId,{id:m.id,conversationId:chat.conversationId});}
 export function markCompletionTurn(botId,since){baselines.set(botId,history.get(botId));tracker.start(botId,since);}
 export const completionLabel=event=>t(`custom.finish.${event.kind==='goal'?'goalDone':event.kind==='attention'?'attention':'replyDone'}`);
 export function setCompletionBots(bots=[]){names=Object.fromEntries(bots.map(b=>[b.id,b.name]));}
-function save(entries,seen=read().seen){try{localStorage.setItem(STORAGE_SLOT,JSON.stringify({entries,seen:seen.slice(-200)}));}catch{}completions.set(entries);}
-export function acknowledgeCompletion(botId){const entries=completions.get();if(entries[botId]?.unread)save({...entries,[botId]:{...entries[botId],unread:false}});}
+function save(entries,seen=read().seen){try{localStorage.setItem(KEY,JSON.stringify({entries,seen:seen.slice(-200)}));}catch{}completions.set(entries);}
+export function acknowledgeCompletion(botId, expectedId) {
+  const {entries,seen} = read(), entry = entries[botId];
+  if (entry?.unread && (!expectedId || entry.id === expectedId)) save({...entries,[botId]:{...entry,unread:false}},seen);
+}
 export function clearCompletion(botId){const entries=completions.get();if(entries[botId]){const next={...entries};delete next[botId];save(next);}}
 export function publishCompletion(event){if(!event.botId)return false;const saved=read();if(saved.seen.includes(event.id))return false;
   const item={...event,at:event.at||Date.now(),unread:true};save({...saved.entries,[event.botId]:item},[...saved.seen,event.id]);
   if(prefs.get().completionSound)playCompletionSound();
-  notify(names[event.botId]||'boji1334yd-bot',completionLabel(item),`boji-finish-${event.botId}`);return true;
+  notify(event.name||names[event.botId]||'boji1334yd-bot',completionLabel(item),`boji-finish-${event.botId}`);return true;
 }
 export async function checkReplyCompletion(botId,since){
   if(inFlight.has(botId))return false;inFlight.add(botId);
@@ -38,15 +40,57 @@ export function observeCompletionAgent(snapshot){for(const check of tracker.agen
 }
 export function observeCompletionTasks(list){for(const event of tracker.tasks(list))publishCompletion(event);}
 export async function pollCompletionTasks(){try{observeCompletionTasks((await api('/tasks?recent=30&limit=100')).tasks||[]);}catch{}}
-function badge(){const list=Object.values(completions.get()).filter(e=>e.unread&&Date.now()-e.at<86400_000),count=list.length,attention=list.some(e=>e.kind==='attention');
-  document.title=count?`${attention?'●':'✓'} ${count} · ${t('custom.finish.tabReady')} · ${baseTitle}`:baseTitle;
-  const link=document.querySelector('link[rel="icon"]');if(!link)return;
-  if(!count){link.href='/amb/static/assets/boji-animals.svg';return;}
-  const p=botIdentity('boji'),a=ANIMAL_ART.cat,svg=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="${a.tail}" fill="none" stroke="${p.shellShade}" stroke-width="8" stroke-linecap="round"/><path d="${a.body}" fill="${p.shell}"/><path d="${a.head}" fill="${p.shell}"/><circle cx="40" cy="43" r="2" fill="${p.eye}"/><circle cx="60" cy="43" r="2" fill="${p.eye}"/><circle cx="78" cy="77" r="20" fill="${attention?'#d8ad55':'#38b981'}" stroke="#121212" stroke-width="5"/>${attention?'<path d="M78 67v10m0 8v1" stroke="#12261c" stroke-width="5" stroke-linecap="round"/>':'<path d="m68 77 7 7 13-15" fill="none" stroke="#12261c" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>'}</svg>`;link.href='data:image/svg+xml,'+encodeURIComponent(svg);
+export function observeGroupCompletion(group, message) {
+  if (!message || !successfulReply(message)) return;
+  publishCompletion({id:`group:${group.id}:${message.id}`,botId:`group:${group.id}`,kind:"reply",at:message.createdAt, name:group.name});
 }
-export function installCompletionSignals(){baseTitle=document.title;const off=completions.subscribe(badge);badge();
+
+const groupHeads = new Map();
+export function observeGroupHeads(groups) {
+  for (const group of groups || []) {
+    const previous = groupHeads.get(group.id);
+    groupHeads.set(group.id, { running: group.running, id: group.last?.id });
+    if (!previous || group.running || !group.last || (!previous.running && previous.id === group.last.id)) continue;
+    const last = group.last;
+    if (last.role === "assistant") observeGroupCompletion(group, {id:last.id,role:last.role,content:last.text,createdAt:last.at});
+  }
+}
+
+function watchedCompletion() {
+  if (document.visibilityState !== "visible" || !document.hasFocus()) return;
+  const key = viewedConversation.get();
+  const entry = key && completions.get()[key];
+  if (entry?.unread && entry.kind !== "attention") return { key, id: entry.id };
+}
+
+function badge(link,baseIcon){const list=Object.values(completions.get()).filter(e=>e.unread&&Date.now()-e.at<86400_000),count=list.length,attention=list.some(e=>e.kind==='attention');
+  document.title=count?`${attention?'●':'✓'} ${count} · ${t('custom.finish.tabReady')} · ${baseTitle}`:baseTitle;
+  if(!link||!baseIcon)return;
+  const icon=(count&&(attention?link.dataset.attentionIcon:link.dataset.completeIcon))||baseIcon;
+  if(link.getAttribute('href')!==icon)link.setAttribute('href',icon);
+}
+export function installCompletionSignals(){baseTitle=document.title;
+  const link=document.querySelector('link[rel="icon"]'),baseIcon=link?.getAttribute('href');
+  let timer, watching;
+  function sync() {
+    badge(link,baseIcon);
+    const current = watchedCompletion();
+    if (watching?.key === current?.key && watching?.id === current?.id) return;
+    clearTimeout(timer);
+    watching = current;
+    if (current) timer = setTimeout(() => {
+      const active = watchedCompletion();
+      if (active?.key === current.key && active.id === current.id) acknowledgeCompletion(active.key,active.id);
+    }, 1000);
+  }
+  const off=completions.subscribe(sync), offView=viewedConversation.subscribe(sync);sync();
+  for (const event of ["focus","blur"]) window.addEventListener(event,sync);
+  document.addEventListener("visibilitychange",sync);
   const unlock=()=>{if(prefs.get().completionSound)void armCompletionSound();};
-  const storage=e=>{if(e.key===STORAGE_SLOT){completions.set(read().entries);}};
+  const storage=e=>{if(e.key===KEY){completions.set(read().entries);}};
   document.addEventListener('pointerdown',unlock,{capture:true,passive:true});document.addEventListener('keydown',unlock,true);window.addEventListener('storage',storage);
-  return()=>{off();document.removeEventListener('pointerdown',unlock,true);document.removeEventListener('keydown',unlock,true);window.removeEventListener('storage',storage);document.title=baseTitle;};
+  return()=>{off();offView();clearTimeout(timer);
+    for (const event of ["focus","blur"]) window.removeEventListener(event,sync);
+    document.removeEventListener("visibilitychange",sync);
+    document.removeEventListener('pointerdown',unlock,true);document.removeEventListener('keydown',unlock,true);window.removeEventListener('storage',storage);document.title=baseTitle;if(link&&baseIcon&&link.getAttribute('href')!==baseIcon)link.setAttribute('href',baseIcon);};
 }

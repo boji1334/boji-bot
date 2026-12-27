@@ -1,4 +1,5 @@
 export default {
+  reorderHint: "아바타를 길게 누른 후 끌어서 순서를 바꾸세요",
   switchLight: "밝은 모드로 전환",
   switchDark: "어두운 모드로 전환",
   "localUser": "로컬 사용자",

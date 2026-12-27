@@ -13,6 +13,15 @@ const DOT = { ok: "ok", error: "err", running: "warn" };
 const stepDur = (ms) => (ms < 100 ? t("activity.lessThanTenth") : ms < 1000 ? t("activity.seconds", { s: (ms / 1000).toFixed(1) }) : fmtDur(ms));
 const kTokens = (n) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n));
 
+export function ActivityDetails({step, input=step.input}) {
+  return html`<div class="act-body">
+    ${Number.isFinite(step.exitCode) && html`<div class="t-label num">${t("activity.commandExitCode", { code: step.exitCode })}</div>`}
+    ${step.tokens && html`<div class="t-label num">${t("activity.tokens", { input: kTokens(step.tokens.input || 0), output: kTokens(step.tokens.output || 0) })}</div>`}
+    ${input && html`<div class="t-label">${t("activity.input")}</div><pre class="selectable">${input}</pre>`}
+    ${step.output && html`<div class="t-label">${t(step.kind === "model" ? "activity.reply" : "activity.output")}</div><pre class="selectable">${step.output}</pre>`}
+  </div>`;
+}
+
 /** 正在进行的那一步，用在工作状态行上："运行 bash" / "等待 grok-4.7 回复"（和用时合成一句：activity.stepFor） */
 export function currentStep(steps) {
   const s = (steps || []).findLast((x) => x.status === "running");
@@ -32,14 +41,37 @@ export function upsertStep(steps, step) {
   return i < 0 ? [...list, step] : [...list.slice(0, i), step, ...list.slice(i + 1)];
 }
 
+// Synchronize elapsed-time labels across active members and stop the clock in background tabs.
+const clockSubscribers = new Set();
+let clockTimer;
+function publishTime() {
+  const now = Date.now();
+  for (const update of clockSubscribers) update(now);
+}
+function syncClock() {
+  clearInterval(clockTimer);
+  if (!document.hidden && clockSubscribers.size) {
+    publishTime();
+    clockTimer = setInterval(publishTime, 1000);
+  }
+}
 /** 有步骤在进行时每秒刷新一次（用时跟着走） */
 export function useNow(on) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     if (!on) return;
-    setNow(Date.now());
-    const t = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(t);
+    clockSubscribers.add(setNow);
+    if (clockSubscribers.size === 1) {
+      document.addEventListener("visibilitychange", syncClock);
+      syncClock();
+    } else setNow(Date.now());
+    return () => {
+      clockSubscribers.delete(setNow);
+      if (!clockSubscribers.size) {
+        clearInterval(clockTimer);
+        document.removeEventListener("visibilitychange", syncClock);
+      }
+    };
   }, [on]);
   return now;
 }
@@ -60,11 +92,7 @@ function Step({ s, now }) {
     ${more
       ? html`<button type="button" class="act-head" aria-expanded=${open} aria-label=${t(open ? "activity.collapseDetail" : "activity.expandDetail", { label })} onClick=${() => setOpen(!open)}>${head}</button>`
       : html`<div class="act-head" aria-label=${label}>${head}</div>`}
-    ${open && html`<div class="act-body">
-      ${s.tokens && html`<div class="t-label num">${t("activity.tokens", { input: kTokens(s.tokens.input || 0), output: kTokens(s.tokens.output || 0) })}</div>`}
-      ${s.input && html`<div class="t-label">${t("activity.input")}</div><pre class="selectable">${s.input}</pre>`}
-      ${s.output && html`<div class="t-label">${t(s.kind === "model" ? "activity.reply" : "activity.output")}</div><pre class="selectable">${s.output}</pre>`}
-    </div>`}
+    ${open && html`<${ActivityDetails} step=${s} />`}
   </li>`;
 }
 

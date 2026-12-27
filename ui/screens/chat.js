@@ -1,6 +1,9 @@
 import { useCompletionResult } from "../components/completion-result.js";
+import { ThinkingOrb } from "../components/thinking-orb.js";
 import { NativeControls } from "../components/native-controls.js";
 import {RuntimeUpdate} from '../components/runtime-update.js';
+import {PushSwitch} from '../components/push-switch.js';
+import { HostMemory } from "../components/host-memory.js";
 import { commandChoices, composerAction, clearCommandDraft } from "../lib/composer-commands.js";
 import { GoalControl } from "../components/goals.js";
 import { skillToken, skillChoices, removeSkillToken, skillMessage, MAX_COMPOSER_SKILLS } from "../lib/composer-skills.js";
@@ -8,7 +11,7 @@ import { clipboardFiles, attachmentIssue } from "../lib/attachments.js";
 import { draftAttachment } from "../lib/composer-drafts.js";
 import { isChatDeliveryUncertain } from "../lib/composer-delivery.js";
 import { useComposerDraft } from "../lib/use-composer-draft.js";
-import { fmtSize } from "../lib/format.js";
+import { useVoiceInput } from "../components/voice-input.js";
 import { WorkspaceBar } from "../components/workspaces.js";
 // 对话页（参考 Grok Bot 的顶栏、Codex 的对话与输入框）：顶栏左侧头像 + 名称，右侧新对话 / 信息面板；
 // 760 阅读列，用户消息是浅灰气泡，机器人回复是整列正文，上方一行"思考中 / 正在回复 / 用时"；底部两行输入框。
@@ -22,17 +25,19 @@ import { officialSource } from "../lib/models.js";
 import { PwshHint } from "../components/pwsh-hint.js";
 import { ActivityLine, currentStep, upsertStep, useNow } from "../components/activity.js";
 import { liveTurnStatus, workProgress } from "../lib/work-progress.js";
-import { ReplyProcess } from '../components/reply-process.js';
+import { LiveReplyTimeline, ReplyProcess } from '../components/reply-process.js';
 import { operationKind, replyPresentation } from '../lib/reply-process.js';
 import { reduceLiveReply } from '../lib/live-reply.js';
-import { visibleAssistantText } from '../lib/assistant-stream.js';
+import { createReplyFrameQueue } from '../lib/reply-frame.js';
 import { ConversationWork } from '../components/conversation-work.js';
 import { TaskChip } from "../components/tasks.js";
-import { DeliveredFiles } from "../components/files.js";
+import { DeliveredFiles, DraftAttachmentCard, EditMessageFiles } from "../components/files.js";
 import { GuideChecklist, MediaDemo } from "../components/guide.js";
 import { api, attachChat, streamChat, uploadChatFile } from "../lib/api.js";
+import { beginTransfer, transferProgress } from "../lib/attachment-transfers.js";
+import { UploadProgress, useTransferProgress } from "../components/upload-progress.js";
 import {cachedChat,markChatActive,rememberChat,historyTail,CHAT_WINDOW} from '../lib/chat-history.js';
-import { confirmSheet, failed, saved, useStore } from "../lib/store.js";
+import { confirmSheet, failed, saved, useStore, toast } from "../lib/store.js";
 import { completed, currentStep as guideStep, demo, fill, guide, isActive, isMediaFile, markDone, refreshGuide } from "../lib/guide.js";
 import { fmtSep, fmtClock, fmtDur } from "../lib/format.js";
 import { perms, confirmPermission, legacyReadonly } from "../lib/perms.js";
@@ -40,15 +45,14 @@ import { prefs } from "../lib/prefs.js";
 import { t, useLang } from "../lib/i18n.js";
 import {completions,completionLabel,clearCompletion,checkReplyCompletion,observeCompletionTasks,rememberCompletionHistory,markCompletionTurn} from "../lib/completions.js";
 import { notify } from "../lib/notify.js";
-import { chronologicalItems, collapseRepeatedErrors, shownText, upsertInterruption,activityInRange } from "../lib/chat-timeline.js";
+import { chronologicalItems, collapseRepeatedErrors, mergeChatItems, latestLiveProgress, upsertInterruption,activityInRange } from "../lib/chat-timeline.js";
 export { shownText } from "../lib/chat-timeline.js";
-import { observeChatViewport, syncChatViewport } from "../lib/chat-layout.js";
+import { NEAR_BOTTOM, observeChatViewport, syncChatViewport } from "../lib/chat-layout.js";
 import { reducedMotion, usePresence } from "../design/motion.js";
 
 // 文案跟着界面语言：渲染时再取（写成函数，不在模块顶层缓存翻译）
 const commands = () => commandChoices(t);
 // 文件权限（输入框左下角，参考 Codex 的权限胶囊）：机器人设置里的同一项，预设在 lib/perms.js
-const NEAR_BOTTOM = 80;
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 const MOD_ENTER = isMac ? "⌘Enter" : "Ctrl+Enter";
 let seq = 0;
@@ -74,7 +78,7 @@ function toItems(messages) {
   return messages.map((m) =>
     m.role === "assistant" && isError(m.content)
       ? { kind: "error", id: "m" + m.id, mid: m.id, text: errText(m.content), at: m.createdAt, steps: m.steps, activity: m.activity, interim: m.interim, files: m.files, interruptions: m.interruptions }
-      : { kind: "msg", id: "m" + m.id, mid: m.id, role: m.role === "user" ? "user" : "assistant", text: m.content, at: m.createdAt, steps: m.steps, activity: m.activity, interim: m.interim, files: m.files, interruptions: m.interruptions },
+      : { kind: "msg", id: "m" + m.id, mid: m.id, role: m.role === "user" ? "user" : "assistant", text: m.inputText ?? m.content, editedAt: m.editedAt, at: m.createdAt, steps: m.steps, activity: m.activity, interim: m.interim, files: m.files, interruptions: m.interruptions },
   );
 }
 
@@ -85,9 +89,9 @@ export const addFile = (files, f) => ((files || []).some((x) => x.path === f.pat
 // 代理自己醒来的一轮（后台命令结束）没有用户消息；并进前一条处理的消息没有自己的回复
 function liveItems(t, cards = []) {
   return [
-    ...((t.userText || t.userFiles?.length) ? [{ kind: "msg", id: "u" + t.id, role: "user", text: t.userText, files: t.userFiles, at: t.startedAt, turn: t.id }] : []),
+    ...((t.userText || t.userFiles?.length) ? [{ kind: "msg", id: "u" + t.id, mid: t.userMessageId, role: "user", text: t.userText, files: t.userFiles, at: t.startedAt, turn: t.id, serverTurn: t.id }] : []),
     ...cards.map((c) => ({ ...c, turn: t.id })),
-    ...(t.steered ? [] : [{ kind: "msg", id: "a" + t.id, role: "assistant", text: t.text, interim: t.interim, assistantMessages: t.assistantMessages, interruptions: t.interruptions, files: t.files, at: t.startedAt, live: true, inputAcknowledged: true, startedAt: t.startedAt, activity: t.steps, turn: t.id }]),
+    ...(t.steered ? [] : [reduceLiveReply({ kind: "msg", id: "a" + t.id, role: "assistant", at: t.startedAt, live: true, turn: t.id, serverTurn: t.id }, "snapshot", t)]),
   ];
 }
 
@@ -228,38 +232,51 @@ export function WorkLine({ live, stopping, text, startedAt, workedMs, steps, cou
     </div>`}`;
 }
 
-// Keep actual turn progress by the composer, not above the already-delivered answer.
-function LiveTurnLine({ item, stopping, reconnecting, awaitingUser }) {
+// Keep actual turn progress separate from the already-delivered answer.
+function connectionLabel(connection) {
+  return connection.state === 'disconnected' ? t('chat.attachments.connectionFailed')
+    : t('custom.sync.reconnecting', {count: `${connection.attempt}/${connection.maxRetries}`});
+}
+
+export function LiveTurnLine({ item, stopping, reconnecting, awaitingUser, showProgress = false }) {
   const now = useNow(true);
   const p = liveTurnStatus(item, { stopping, reconnecting, awaitingUser }, now);
   const active = ['waitingFirst', 'operation', 'streaming', 'waitingNext'].includes(p.state);
   const ms = Math.max(0, now - (item.startedAt || now));
   const operation = p.operation || p.last;
   const label = p.state === 'operation'
-    ? t('activity.stepFor', { step: p.operation.kind === 'compact' ? t('activity.operations.compactRunning') : currentStep([p.operation]), d: fmtDur(p.stepMs) })
-    : p.state === 'waitingFirst' && p.model
-      ? t('chat.work.thinkingFor', { d: fmtDur(ms) })
-      : t(`custom.turnStatus.${p.state}`, { d: fmtDur(ms) });
-  const icon = p.state === 'reconnecting' ? 'refresh' : p.state.endsWith('Uncertain') || p.state === 'uncertain' ? 'alert' : active ? 'spark' : 'clock';
-  const output = p.state === 'operation' && operationKind(p.operation) === 'command' ? p.output : '';
+    ? (p.operation.kind === 'compact' ? t('activity.operations.compactRunning') : currentStep([p.operation]))
+    : p.state === 'modelRetry' ? p.last.title : p.state === 'waitingFirst' && p.model
+      ? t('chat.work.thinking')
+      : p.state === 'reconnecting' && reconnecting?.state ? connectionLabel(reconnecting) : t(`custom.turnStatus.${p.state}`);
+  const duration = active ? fmtDur(p.state === 'operation' ? p.stepMs : ms) : '';
+  const timing = p.state === 'waitingNext' ? t('custom.turnStatus.nextStep', { d: duration }) : duration;
+  const icon = p.state === 'reconnecting' || p.state === 'modelRetry' ? 'refresh' : p.state.endsWith('Uncertain') || p.state === 'uncertain' ? 'alert' : active ? 'spark' : 'clock';
   const quiet = p.state === 'uncertain' || p.state === 'endUncertain';
-  const summary = p.state === 'operation' && operationKind(p.operation) === 'command' ? p.operation.summary?.slice(0, 160) : '';
-  const detail = output ? t('chat.work.latestOutput', { text: output })
+  const detail = p.state === 'modelRetry' ? p.last.summary
     : quiet ? t('custom.turnStatus.quiet', { d: fmtDur(p.silentFor) })
     : p.state === 'waitingEnd' ? t('custom.turnStatus.noActiveCommand')
-    : p.state === 'waitingNext' && !operation ? t('custom.turnStatus.noActiveCommand') : summary;
-  const recent = operation && ['waitingNext', 'uncertain'].includes(p.state)
+    : p.state === 'waitingNext' && !operation ? t('custom.turnStatus.noActiveCommand') : '';
+  const recent = operation && operationKind(operation)!=='command' && ['waitingNext', 'uncertain'].includes(p.state)
     ? t('custom.turnStatus.lastOperation', { step: operation.title, state: t(operation.status === 'error' ? 'activity.failed' : operation.status === 'running' ? 'custom.turnStatus.lastSeenRunning' : 'activity.done') }) : '';
+  const progress = showProgress && latestLiveProgress(item);
   return html`<div class="chat-turn-status" data-turn-state=${p.state} aria-label=${t('custom.turnStatus.label')}>
-    <div class=${`work-line${active ? ' live' : ''}`}><${Icon} name=${icon} size="sm" />
-      <span class=${`wl${active ? ' execution-sweep' : ''}`}>${label}</span></div>
+    <div class=${`work-line${active ? ' live' : ''}`}>${active ? html`<${ThinkingOrb} />` : html`<${Icon} name=${icon} size="sm" />`}
+      <span class=${`wl${active ? ' execution-sweep' : ''}`}>${label}</span>
+      ${active && html`<span class="chat-turn-timing">· ${timing}</span>`}
+    </div>
+    ${progress && html`<details class="chat-latest-progress" key=${item.turn || item.id}>
+      <summary><span class="progress-label">${t('tasks.latest')}</span><span class="progress-excerpt">${progress}</span></summary>
+      <div class="progress-full">${progress}</div>
+    </details>`}
     ${(detail || recent) && html`<div class="chat-turn-detail">${recent}${recent && detail ? ' · ' : ''}${detail}</div>`}
   </div>`;
 }
 
 /** 消息下方的操作：复制 + 时刻（悬停时出现，最后一条回复常显） */
-export function MsgActions({ text, at }) {
-  return html`<div class="msg-actions"><${CopyButton} text=${text} label=${t("chat.copyMessage")} />${at && html`<span class="when num">${fmtClock(at)}</span>`}</div>`;
+export function MsgActions({ text, at, editedLabel, children }) {
+  return html`<div class="msg-actions">${children}${text?.trim() && html`<${CopyButton} text=${text} label=${t("chat.copyMessage")} />`}
+    ${at && html`<span class="when num">${fmtClock(at)}</span>`}${editedLabel && html`<span class="when">${editedLabel}</span>`}</div>`;
 }
 
 export function ErrorNotice({ text, onRetry, onFixKey, source = "" }) {
@@ -268,11 +285,24 @@ export function ErrorNotice({ text, onRetry, onFixKey, source = "" }) {
     ${onRetry && html`<button type="button" class="btn" onClick=${onRetry}>${t("common.retry")}</button>`}`}>${auth ? (source ? t("chat.error.officialKeyInvalid", { name: source }) : t("chat.error.authInvalid")) : text}<//>`;
 }
 
-export function ChatScreen({ bot, resultMessageId, models, modelsError, reloadModels, defaultModel, infoOpen, onToggleInfo, onWorking, onOpenSettings, onOpenBotSettings, onBotUpdated, pending = 0, serverBusy = false, account, onAccount }) {
+export function ChatLoading() {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setVisible(true), 180);
+    return () => clearTimeout(timer);
+  }, []);
+  return visible && html`<div class="chat-skel" role="status" aria-label=${t("common.loading")}><${Skeleton} w="40%" /><${Skeleton} w="28%" /></div>`;
+}
+
+export function ChatScreen({ bot, resultMessageId, models, modelsError, reloadModels, defaultModel, infoOpen, onToggleInfo, onWorking, onOpenSettings, onOpenBotSettings, onBotUpdated, pending = 0, serverBusy = false, account, onAccount, hostMemory }) {
   const initial=useMemo(()=>cachedChat(bot.id,{forPaint:true,busy:serverBusy}),[bot.id]);
   const [items, setItems] = useState(()=>initial?toItems(historyTail(initial.messages)):null);
   const [connection, setConnection] = useState(null);
   const [convModel, setConvModel] = useState(initial?.model||"");
+  const [fastModels, setFastModels] = useState(initial?.fastModels || []);
+  const [persistentModels, setPersistentModels] = useState(initial?.persistentModels || []);
+  const [savingModel, setSavingModel] = useState(false);
+  const modelWrite = useRef({ pending: false });
   const composer = useComposerDraft("chat", bot.id);
   const { text, skills: selectedSkills, attachments } = composer.value;
   const { setText, setSkills: setSelectedSkills, setAttachments } = composer;
@@ -287,11 +317,19 @@ export function ChatScreen({ bot, resultMessageId, models, modelsError, reloadMo
   const workspaceKey = useRef("");
   const lastSkillSelection = useRef(null);
   useEffect(() => () => { skillAbort.current?.abort(); skillRequest.current++; }, []);
-  const [uploading, setUploading] = useState(null);
+  const transferKey = `chat:${bot.id}`;
+  const uploading = useTransferProgress(transferKey, async () => {
+    // A remounted screen may have started a history GET before the background POST.
+    await historyRead.current;
+    if (mounted.current) void load();
+  });
+  const [editing, setEditing] = useState(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const editInput = useRef(null);
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef(null);
-  const uploadAbort = useRef(null);
   const sending = useRef(false);
+  const pendingReceipt = useRef(null);
   const addAttachments = (files) => {
     if (composer.blocked) return;
     const current = composer.snapshot().attachments;
@@ -308,11 +346,28 @@ export function ChatScreen({ bot, resultMessageId, models, modelsError, reloadMo
   const removeAttachment = (id) => {
     setAttachments(files => files.filter(f => f.id !== id));
   };
-  useEffect(() => () => { uploadAbort.current?.abort(); }, []);
   // generating：正在跟着一条消息（本页发出的，或切回 / 刷新后接上的）；stopping：按了停止，等服务端收尾
   const latestCompletion=useStore(completions)[bot.id];
   const [generating, setGenerating] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [queue, setQueue] = useState([]);
+  const queueUrl = `/bots/${encodeURIComponent(bot.id)}/chat`;
+  useEffect(() => {
+    if (!generating) { setQueue([]); return; }
+    const ac = new AbortController();
+    const refresh = () => api(queueUrl + "/queue", {signal: ac.signal, retryDelays: []})
+      .then(d => { if (!ac.signal.aborted) setQueue(d.rows); }).catch(() => {});
+    refresh();
+    const timer = setInterval(refresh, 1600);
+    return () => { ac.abort(); clearInterval(timer); };
+  }, [queueUrl, generating]);
+  const promote = async id => {
+    try {
+      const result = await api(queueUrl + "/steer", {method: "POST", body: {id}});
+      if (result.steered) setQueue(rows => rows.filter(row => row.id !== id));
+      else toast(t("chat.followup.wait"));
+    } catch (e) { failed(e); }
+  };
   const [atBottom, setAtBottom] = useState(true);
   const [scrolled, setScrolled] = useState(false); // 内容滚到顶栏底下了：顶栏出现细线
   const [unseen, setUnseen] = useState(false);
@@ -334,7 +389,8 @@ export function ChatScreen({ bot, resultMessageId, models, modelsError, reloadMo
   const lang = useLang();
   const scroller = useRef(null);
   const stick = useRef(true);
-  useEffect(() => observeChatViewport(scroller.current, () => stick.current), []);
+  const openedHistory = useRef(false);
+  useLayoutEffect(() => observeChatViewport(scroller.current, () => stick.current), []);
   const ta = useRef(null);
   useLayoutEffect(() => {
     const el = ta.current, selection = composer.value.selection;
@@ -385,9 +441,10 @@ export function ChatScreen({ bot, resultMessageId, models, modelsError, reloadMo
   }, [fillReq && fillReq.at]);
 
   // ended：刚接着的那条消息结束了 { since, ms }，存下的回复照样显示"用时"（和一直停在这页时一样）
-  const load = useCallback(async (ended) => {
+  const load = useCallback(async (ended = undefined) => {
     if (historyRead.current) return historyRead.current;
     const epoch = historyEpoch.current;
+    const modelRead = modelWrite.current;
     const currentScope = () => mounted.current && epoch === historyEpoch.current;
     const pending = (async () => {
     try {
@@ -397,7 +454,11 @@ export function ChatScreen({ bot, resultMessageId, models, modelsError, reloadMo
       composer.reconcile(d);
       rememberCompletionHistory(bot.id,d);
       convId.current = d.conversationId || "";
-      setConvModel(d.model || "");
+      if (!modelRead.pending && modelRead === modelWrite.current) {
+        setConvModel(d.model || "");
+        setFastModels(d.fastModels || []);
+        setPersistentModels(d.persistentModels || []);
+      }
       setCanOpen(!!d.canOpen);
       // Render text immediately. Exact tool boundaries load only when expanded.
       const incoming=d.messages||[],first=incoming[0]?.id;
@@ -412,12 +473,12 @@ export function ChatScreen({ bot, resultMessageId, models, modelsError, reloadMo
       const cards = (d.pending || []).map((a) => ({ kind: "prompt", id: "p" + a.id, requestId: a.id, prompt: "" }));
       // 进行中的消息（切走前、刷新前或别的窗口发的）：显示用户消息和到目前为止的回复，再接上它继续更新。
       // 已经在跟一条了（本页刚发的）就保留本页的那几项，不重复接
-      const turns = following.current ? [] : d.live || [];
-      turns.forEach((t, i) => list.push(...liveItems(t, i === 0 ? cards : [])));
-      // Independent task reports may arrive while a foreground reply is active.
-      list.sort((a,b)=>(a.at||0)-(b.at||0));
-      if (!turns.length && !following.current) list.push(...cards);
-      setItems((prev) => (following.current ? [...list, ...(prev || []).filter((x) => x.turn)] : list));
+      const snapshots = (d.live || []).filter(turn => !turn.queued);
+      const turns = following.current ? [] : snapshots;
+      const incomingLive = turns.flatMap((t, i) => liveItems(t, i === 0 ? cards : []));
+      setItems((prev) => following.current
+        ? mergeChatItems(list, (prev || []).filter(x => x.turn), snapshots)
+        : [...mergeChatItems(list, incomingLive, snapshots), ...(turns.length ? [] : cards)]);
       setLoadErr("");
       if (turns.length) attachRef.current(turns[0]);
     } catch (e) {
@@ -435,12 +496,14 @@ export function ChatScreen({ bot, resultMessageId, models, modelsError, reloadMo
   useEffect(() => {
     mounted.current = true;
     load();
-    requestAnimationFrame(() => ta.current?.focus());
+    const focusFrame = requestAnimationFrame(() => ta.current?.focus({preventScroll: true}));
     return () => {
+      cancelAnimationFrame(focusFrame);
       mounted.current = false;
       historyEpoch.current++; historyRead.current = null;
       historyAbort.current?.abort();earlierAbort.current?.abort();activityAbort.current?.abort();
-      following.current?.ac.abort();
+      // Detach display streams, never an in-flight attachment POST awaiting its first receipt.
+      if (!following.current?.awaitingAttachmentAck) following.current?.ac.abort();
     };
   }, [load]);
   const loadEarlier=async()=>{
@@ -455,7 +518,7 @@ export function ChatScreen({ bot, resultMessageId, models, modelsError, reloadMo
       }
       historyLimit.current+=CHAT_WINDOW;
       const list=toItems(historyTail(historySource.current,historyLimit.current));
-      setItems(prev=>[...list,...(prev||[]).filter(x=>x.turn)]);
+      setItems(prev => mergeChatItems(list, (prev || []).filter(x => x.turn)));
       setHasEarlier(historyLimit.current<historySource.current.length||remoteEarlier.current);setLoadErr('');
       requestAnimationFrame(()=>{if(el&&mounted.current)el.scrollTop=oldTop+el.scrollHeight-oldHeight;});
     }catch(e){if(current()&&e.name!=='AbortError')setLoadErr(e.message);}
@@ -491,10 +554,12 @@ export function ChatScreen({ bot, resultMessageId, models, modelsError, reloadMo
   // unattended tab stale. Following streams recover independently by turn ID.
   useEffect(() => {
     const refresh = () => { if (mounted.current && !following.current && document.visibilityState !== 'hidden') void load(); };
+    const changed = event => { if (event.detail === `/bots/${encodeURIComponent(bot.id)}/chat/model`) refresh(); };
+    window.addEventListener("amb-model-changed", changed);
     const timer = setInterval(refresh, 30_000);
     window.addEventListener('online', refresh);
     document.addEventListener('visibilitychange', refresh);
-    return () => { clearInterval(timer); window.removeEventListener('online', refresh); document.removeEventListener('visibilitychange', refresh); };
+    return () => { clearInterval(timer); window.removeEventListener("amb-model-changed", changed); window.removeEventListener('online', refresh); document.removeEventListener('visibilitychange', refresh); };
   }, [load]);
   useEffect(() => () => onWorking(bot.id, false), []);
 
@@ -537,7 +602,8 @@ export function ChatScreen({ bot, resultMessageId, models, modelsError, reloadMo
   // 只有用户本来就在底部附近时才跟随新内容；否则亮出"回到底部"
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (!el) return;
+    if (!el || items === null) return;
+    if (!openedHistory.current) { openedHistory.current = true; stick.current = true; }
     if (stick.current) el.scrollTop = el.scrollHeight;
     else setUnseen(true);
   }, [items]);
@@ -562,7 +628,7 @@ export function ChatScreen({ bot, resultMessageId, models, modelsError, reloadMo
    * 跟着一条消息走到结束：本页发出的（chat/stream）和接上的（chat/live）事件一样。返回最后的回复文字；
    * 切走了（组件卸载、事件流被断开）返回 null。liveId 是回复那一项，turn 是这条消息的几项共用的标记。
    */
-  const follow = async (liveId, turn, open, onAccepted, onUnaccepted) => {
+  const follow = async (liveId, turn, open, onAccepted, onUnaccepted, attachmentPost = false) => {
     historyEpoch.current++; historyRead.current = null;
     let acknowledged = false, rejected = false;
     const rejectInput = uncertain => { if (!acknowledged && !rejected) { rejected = true; onUnaccepted?.({ uncertain }); } };
@@ -570,9 +636,16 @@ export function ChatScreen({ bot, resultMessageId, models, modelsError, reloadMo
       if (acknowledged) return;
       acknowledged = true;
       if (onAccepted) patchLive(liveId, it => ({ ...it, inputAcknowledged: true, acceptedAt: Date.now() }));
+      f.awaitingAttachmentAck = false;
       onAccepted?.();
+      if (attachmentPost && !mounted.current) f.ac.abort(); // Server owns the accepted turn.
     };
-    const f = { ac: new AbortController(), local: false, turn };
+    const ac = new AbortController();
+    const replies = createReplyFrameQueue(batch => patchLive(liveId, item =>
+      batch.reduce((next, [event, data]) => reduceLiveReply(next, event, data), item)), ac.signal);
+    const update = (event, data, streamKey) => replies.push([event, data], streamKey);
+    const f = { ac, local: false, turn, flushReplies: replies.flush };
+    f.awaitingAttachmentAck = attachmentPost;
     following.current = f;
     markChatActive(bot.id);
     setGenerating(true);
@@ -586,33 +659,52 @@ export function ChatScreen({ bot, resultMessageId, models, modelsError, reloadMo
         const c = { kind: "prompt", id: uid(), requestId: d.requestId, prompt: d.prompt, turn, enter: true };
         return i < 0 ? [...l, c] : [...l.slice(0, i), c, ...l.slice(i)];
       });
+    const bindInput = (messageId, serverTurn, files) => {
+      if (!mounted.current) return;
+      setItems(list => {
+        const bound = (list || []).map(it => it.turn === turn && it.role === "user" ? {
+          ...it, ...(messageId ? { mid: messageId } : {}), ...(serverTurn ? { serverTurn } : {}),
+          ...(files ? { files, localAttachments: undefined } : {}),
+        } : it);
+        return bound.filter(it => !(it.role === "user" && it.turn === turn && it.mid && bound.some(row => row !== it && !row.turn && row.mid === it.mid)));
+      });
+    };
     try {
       await open(
         {
           input: (d) => {
             acceptInput();
             if (!mounted.current) return;
-            setItems(list => (list || []).map(it => it.turn === liveId && it.role === "user" ? { ...it, files: d.files, localAttachments: undefined } : it));
+            replies.flush();
+            if (d.id) patchLive(liveId, it => ({ ...it, serverTurn: d.id }));
+            bindInput(d.userMessageId, d.id, d.files);
           },
+          "user-stored": (d) => { acceptInput(); bindInput(d.messageId); },
           snapshot: (d) => {
             acceptInput();
+            bindInput(d.userMessageId, d.id, d.userFiles);
             finalText = d.text;
-            patchLive(liveId, (it) => reduceLiveReply(it,'snapshot',d));
+            update("snapshot", d);
             (d.prompts || []).forEach(card);
             if (d.stopping && mounted.current) setStopping(true);
           },
           text: (d) => {
             acceptInput();
             finalText = d.text;
-            patchLive(liveId, (it) => reduceLiveReply(it,'text',d));
+            update("text", d, d.text && !d.final ? "text" : undefined);
           },
-          interruption: (d) => patchLive(liveId, (it) => reduceLiveReply(it,'interruption',d)),
+          interruption: (d) => update("interruption", d),
           // 模型在回合中间说的一段话：接在已经说过的后面
-          interim: (d) => { acceptInput(); patchLive(liveId, (it) => reduceLiveReply(it,'interim',d)); },
-          assistant: (d) => { acceptInput(); patchLive(liveId, (it) => reduceLiveReply(it,'assistant',d)); },
-          activity: (d) => { acceptInput(); patchLive(liveId, (it) => reduceLiveReply(it,'activity',d)); },
+          interim: (d) => { acceptInput(); update("interim", d); },
+          assistant: (d) => {
+            acceptInput();
+            const key = d.status === "streaming" && (d.delta || d.text) ? JSON.stringify([d.turnId, d.id]) : undefined;
+            update("assistant", d, key);
+          },
+          activity: (d) => { acceptInput(); update("activity", d); },
           prompt: (d) => {
             acceptInput();
+            replies.flush();
             notify(bot.name, t("notify.prompt"), `amb-prompt-${bot.id}`);
             card(d);
           },
@@ -620,10 +712,13 @@ export function ChatScreen({ bot, resultMessageId, models, modelsError, reloadMo
           file: (d) => {
             acceptInput();
             markDone(isMediaFile(d.name) ? "media" : "hands");
-            patchLive(liveId, (it) => reduceLiveReply(it,'file',d));
+            update("file", d);
           },
-          stopping: () => mounted.current && setStopping(true),
-          connection: (d) => mounted.current && setConnection(d.state === 'retrying' ? d : null),
+          stopping: () => { replies.flush(); if (mounted.current) setStopping(true); },
+          connection: (d) => {
+            if (d.state === 'retrying') replies.flush();
+            if (mounted.current) setConnection(d.state === 'connected' ? null : d);
+          },
           done: (d) => { acceptInput(); if (d?.ended) reloadAfter.current = true; },
           error: (d) => {
             rejectInput(false);
@@ -640,6 +735,8 @@ export function ChatScreen({ bot, resultMessageId, models, modelsError, reloadMo
         if (mounted.current) failed(t('custom.sync.deliveryUnknown'));
       } else if (e.name !== "AbortError") { rejectInput(false); finalText = "⚠️ " + e.message; }
     }
+    replies.flush();
+    replies.close();
     rejectInput(true); // A navigation/transport abort preserves a backup, not a prefilled input.
     if (following.current === f) following.current = null;
     if (!mounted.current || (f.ac.signal.aborted && !f.local)) return null;
@@ -668,17 +765,17 @@ export function ChatScreen({ bot, resultMessageId, models, modelsError, reloadMo
   attachRef.current = attach;
 
   /** Keep earlier output above an input sent during execution; only later output follows it. */
-  const steer = async (msg, handles = [], batch = [], acceptDraft = () => {}, rejectDraft = () => {}) => {
+  const submitFollowup = async (delivery, msg, handles = [], batch = [], acceptDraft = () => {}, rejectDraft = _options => {}) => {
     lastSkillSelection.current = null;
-    sending.current = true;
     requestAnimationFrame(() => autoGrow(ta.current));
     lastUser.current = msg;
     stick.current = true;
+    following.current?.flushReplies();
     const turn = following.current?.turn, optimisticId = uid();
     let inputId = optimisticId, acknowledged = false, received = false, rejected = false;
-    const acceptInput = () => { if (!received) { received = true; acceptDraft(); sending.current = false; } };
+    const acceptInput = () => { if (!received) { received = true; acceptDraft(); } };
     const rejectInput = uncertain => { if (!received && !rejected) { rejected = true; rejectDraft({ uncertain }); } };
-    setItems((l) => (l || []).map(it => it.live && it.turn === turn ? {
+    if (delivery === "steer") setItems((l) => (l || []).map(it => it.live && it.turn === turn ? {
       ...it, interruptions: [...(it.interruptions || []), {
         id: optimisticId, optimisticId, pending: true, userText: msg, startedAt: Date.now(),
         interimCount: (it.interim || []).length, text: it.text || "", fileCount: (it.files || []).length,
@@ -693,19 +790,20 @@ export function ChatScreen({ bot, resultMessageId, models, modelsError, reloadMo
     try {
       await streamChat(bot.id, msg, {
         input: d => {
+          if (d.id && delivery === "queue" && mounted.current) setQueue(rows => [...rows.filter(row => row.id !== d.id), { id: d.id, text: msg || batch[0]?.file?.name }]);
           if (d.id) { updateMarker(m => [{ ...m, id: d.id, userFiles: d.files, localAttachments: undefined }]); inputId = d.id; }
           acceptInput();
         },
+        "user-stored": d => { acceptInput(); updateMarker(m => [{ ...m, messageId: d.messageId }]); },
         text: d => { acceptInput(); if (d.ack) { acknowledged = true; updateMarker(m => [{ ...m, messageId: d.messageId, pending: false }]); } },
         done: () => acceptInput(),
         error: d => { rejectInput(false); failed(d.message || t("common.error")); },
-      }, new AbortController().signal, handles);
+      }, new AbortController().signal, handles, {delivery});
     } catch (e) {
       const uncertain = isChatDeliveryUncertain(e);
       rejectInput(uncertain); if (mounted.current) failed(uncertain && !received ? t('custom.sync.deliveryUnknown') : e);
     } finally {
       rejectInput(true);
-      if (!received) sending.current = false;
       // A turn may have finished just before receipt, making this an ordinary queued message.
       if (!acknowledged) updateMarker(m => m.pending ? [] : [m]);
     }
@@ -716,10 +814,12 @@ export function ChatScreen({ bot, resultMessageId, models, modelsError, reloadMo
   };
 
   const send = async (raw, opts = {}) => {
-    if (sending.current || (raw === undefined && composer.blocked)) return;
+    if (voice.busy()) return;
+    if (sending.current || modelWrite.current.pending || transferProgress(transferKey) || (raw === undefined && composer.blocked)) return;
     const sentDraft = raw === undefined ? composer.snapshot() : null;
     const msg = (raw ?? sentDraft.text).trim();
-    if (/^\/goal(?:\s|$)/i.test(msg)) { openGoal(msg.slice(5).trim()); return; }
+    const goalCommand = /^\/(?:goal|go)(?:\s+([\s\S]*))?$/i.exec(msg);
+    if (goalCommand) { openGoal(goalCommand[1]?.trim() || ""); return; }
     if (msg === "/skills") { openSkills(); return; }
     const action=composerAction(msg);
     if(!opts.nativeConfirmed){
@@ -736,29 +836,40 @@ export function ChatScreen({ bot, resultMessageId, models, modelsError, reloadMo
     if (chosen.length && msg.startsWith("/")) return failed(t("custom.skillsWithTask"));
     if (batch.length && msg.startsWith("/")) return failed(t("chat.attachments.command"));
     const append = (generating || following.current) && !msg.startsWith("/") && raw === undefined;
+    if (!append && pendingReceipt.current) return;
     if ((!msg && !batch.length) || (!append && (generating || following.current))) return;
     // The visible input is a new draft as soon as Send is pressed. HTTP/SSE
     // acceptance only retires the backup; it must never re-clear newer typing.
+    const transfer = batch.length ? beginTransfer(transferKey, batch) : null;
+    if (batch.length && !transfer) return;
     const submission = sentDraft ? composer.submitting(sentDraft, { detach: true, texts: [msg, shownMsg], afterId: convId.current ? historySource.current.at(-1)?.id ?? 0 : undefined, liveIds: [following.current?.turn].filter(Boolean) }) : null;
     const resizeInput = () => { if (mounted.current) requestAnimationFrame(() => autoGrow(ta.current)); };
-    const acceptDraft = () => { if (submission) composer.accept(submission); };
-    const rejectDraft = options => { if (submission) composer.reject(submission, options); resizeInput(); };
+    // Detach each submitted draft immediately. Start the next POST once the server
+    // acknowledges the previous one so fast keystrokes keep their order.
+    const previousReceipt = pendingReceipt.current;
+    let resolveReceipt;
+    const receipt = new Promise(resolve => { resolveReceipt = resolve; });
+    pendingReceipt.current = receipt;
+    const settleReceipt = () => {
+      if (pendingReceipt.current === receipt) pendingReceipt.current = null;
+      resolveReceipt();
+    };
+    const acceptDraft = () => { settleReceipt(); if (submission) composer.accept(submission); transfer?.finish(!mounted.current); };
+    const rejectDraft = options => { settleReceipt(); if (submission) composer.reject(submission, options); transfer?.finish(!mounted.current); resizeInput(); };
     if (submission) { setSkillCursor(0); resizeInput(); }
+    if (previousReceipt) {
+      await previousReceipt;
+      if (!mounted.current) { rejectDraft({uncertain:false}); return; }
+    }
     let handles = [];
-    if (batch.length) {
+    if (transfer) {
       sending.current = true;
-      const ac = new AbortController(); uploadAbort.current = ac;
-      try {
-        for (let i = 0; i < batch.length; i++) {
-          setUploading({ index: i + 1, total: batch.length, name: batch[i].file.name });
-          handles.push((await uploadChatFile(bot.id, batch[i].file, ac.signal)).id);
-        }
-      } catch (e) { rejectDraft(); if (mounted.current && e.name !== "AbortError") failed(e); return; }
-      finally { sending.current = false; uploadAbort.current = null; if (mounted.current) setUploading(null); }
-      if (!mounted.current) { rejectDraft(); return; }
+      try { handles = await transfer.upload((file, signal, progress) => uploadChatFile(bot.id, file, signal, progress)); }
+      catch (e) { rejectDraft(); if (e.name !== "AbortError") failed(`${bot.name}: ${e.message}`); return; }
+      finally { sending.current = false; }
     }
     clearCompletion(bot.id);
-    if (append) return steer(msg, handles, batch, acceptDraft, rejectDraft);
+    if (append && mounted.current) return submitFollowup(opts.delivery || "queue", msg, handles, batch, acceptDraft, rejectDraft);
     if (!msg.startsWith("/")) { lastUser.current = msg; lastSkillSelection.current = chosen.length ? skillSelection : null; }
     sentOnce.current = true;
     stick.current = true;
@@ -766,12 +877,7 @@ export function ChatScreen({ bot, resultMessageId, models, modelsError, reloadMo
     if(!msg.startsWith("/"))markCompletionTurn(bot.id,replyStartedAt);
     const isReset = /^\/reset\b/i.test(msg);
     setItems((l) => [...(l || []), { kind: "msg", id: uid(), role: "user", text: shownMsg, localAttachments: batch, at: Date.now(), enter: true, turn: liveId }, { kind: "msg", id: liveId, role: "assistant", text: "", at: Date.now(), live: true, inputAcknowledged: false, startedAt: replyStartedAt, turn: liveId }]);
-    sending.current = true;
-    let accepted = false;
-    const finalText = await follow(liveId, liveId, (h, signal) => streamChat(bot.id, msg, h, signal, handles, skillSelection), () => {
-      accepted = true; sending.current = false; acceptDraft();
-    }, rejectDraft);
-    if (!accepted) sending.current = false;
+    const finalText = await follow(liveId, liveId, (h, signal) => streamChat(bot.id, msg, h, signal, handles, skillSelection), acceptDraft, rejectDraft, !!transfer);
     if (finalText === null) return;
     // 窗口不在前台时通知（设置 › 常规 › 回复完成时通知）
     if(finalText&&!isError(finalText)&&!msg.startsWith("/"))void checkReplyCompletion(bot.id,replyStartedAt);
@@ -820,6 +926,7 @@ export function ChatScreen({ bot, resultMessageId, models, modelsError, reloadMo
         setTimeout(() => {
           if (f && following.current === f) {
             f.local = true;
+            f.flushReplies();
             f.ac.abort();
           }
         }, 3000);
@@ -930,9 +1037,12 @@ export function ChatScreen({ bot, resultMessageId, models, modelsError, reloadMo
       }
     }
     // 发送键（设置 › 常规 › 发送消息）：Enter 发送、Shift+Enter 换行；或 ⌘/Ctrl+Enter 发送、Enter 换行
-    if (e.key === "Enter" && !e.shiftKey && (sendKey !== "mod" || e.metaKey || e.ctrlKey)) {
+    if (e.key === "Enter" && !e.shiftKey && (generating || sendKey !== "mod" || e.metaKey || e.ctrlKey)) {
       e.preventDefault();
-      send();
+      if (generating && (e.ctrlKey || e.metaKey)) {
+        if (text.trim() || attachments.length) send(undefined, {delivery: "steer"});
+        else if (queue.length) promote(queue[0].id);
+      } else send();
     } else if (e.key === "Escape" && generating) {
       e.preventDefault();
       stop();
@@ -960,32 +1070,36 @@ export function ChatScreen({ bot, resultMessageId, models, modelsError, reloadMo
   useEffect(() => {
     if (models && models.length) prefetchModelInfo();
   }, [!!(models && models.length)]);
-  const pickModel = async (m) => {
+  const saveModel = async (body, makeDefault = false) => {
+    if (modelWrite.current.pending) return;
+    modelWrite.current = { pending: true };
+    setSavingModel(true);
+    const endpoint = `/bots/${encodeURIComponent(bot.id)}`;
     try {
-      await api(`/bots/${encodeURIComponent(bot.id)}/chat/model`, { method: "PUT", body: { model: m } });
-      setConvModel(m);
-      saved();
-      markDone("model");
+      if (makeDefault) {
+        const r = await api(endpoint, { method: "PUT", body: { defaultModel: effective } });
+        onBotUpdated(r.bot);
+      }
+      const r = await api(endpoint + "/chat/model", { method: "PUT", body });
+      if (mounted.current) {
+        setConvModel(r.model || "");
+        setFastModels(r.fastModels || []);
+        setPersistentModels(r.persistentModels || []);
+        saved();
+        if (body.model !== undefined) markDone("model");
+      }
     } catch (e) {
       failed(e);
-    }
-  };
-  const setBotDefault = async () => {
-    try {
-      const r = await api(`/bots/${encodeURIComponent(bot.id)}`, { method: "PUT", body: { defaultModel: effective } });
-      await api(`/bots/${encodeURIComponent(bot.id)}/chat/model`, { method: "PUT", body: { model: "" } });
-      setConvModel("");
-      onBotUpdated(r.bot);
-      saved();
-      markDone("model");
-    } catch (e) {
-      failed(e);
+      if (e.status === 409) void Promise.resolve(historyRead.current).then(() => { if (mounted.current) void load(); });
+    } finally {
+      modelWrite.current = { pending: false };
+      if (mounted.current) setSavingModel(false);
     }
   };
   const plusItems = [
     { label: t("chat.attachments.add"), icon: "file", onSelect: () => fileInput.current?.click() },
     { label: t("custom.skillsCommand"), icon: "code", note: "$", onSelect: openSkills },
-    { label: t("chat.menu.switchModel"), onSelect: () => requestAnimationFrame(() => setMenu("model")) },
+    { label: t("custom.goal.title"), icon: "spark", note: "/goal", onSelect: () => openGoal() },
     { sep: true },
     { label: t("chat.menu.newConv"), note: "/new", onSelect: () => send("/new") },
     {
@@ -1023,6 +1137,55 @@ export function ChatScreen({ bot, resultMessageId, models, modelsError, reloadMo
     if (stick.current && scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
   };
   const files = (it) => html`<${DeliveredFiles} files=${it.files} conv=${convId.current || `${bot.id}:web:console`} canOpen=${canOpen} onLoad=${onMedia} />`;
+  const activeItem = generating && ((items || []).findLast(it => it.live && it.role === 'assistant' && it.turn === following.current?.turn)
+    || (items || []).findLast(it => it.live && it.role === 'assistant'));
+  const latestUser = items?.findLast(item => item.kind === "msg" && item.role === "user");
+  const activeEdit = editing && editing.mid === latestUser?.mid ? editing : null;
+  const voice = useVoiceInput({
+    composer, scope: `${bot.id}:${workspaceRevision}:${convId.current}`,
+    disabled: !!(uploading || composer.blocked || savingModel || activeEdit || goalOpen || nativeKind),
+    onStart: () => { setMenu(null); setSkillOff(true); setSlashOff(true); },
+    onSend: delivery => send(undefined, { delivery }),
+    canSteer: generating && !stopping,
+    input: ta,
+  });
+  const editIdle = !generating && !serverBusy && !uploading && !pending && !savingEdit && !savingModel;
+  const changedText = activeEdit?.text.trim();
+  const editCanSend = activeEdit && editIdle && !changedText.startsWith("/") &&
+    (changedText || latestUser.files?.some(file => !activeEdit.removedFiles.includes(file.path))) &&
+    (changedText !== latestUser.text || activeEdit.removedFiles.length > 0) && activeEdit.editedAt === (latestUser.editedAt ?? 0);
+  useLayoutEffect(() => {
+    if (activeEdit) { editInput.current?.focus(); editInput.current?.setSelectionRange(activeEdit.text.length, activeEdit.text.length); }
+  }, [activeEdit?.mid]);
+  const saveEdit = async (event) => {
+    event.preventDefault();
+    if (!editCanSend || sending.current || following.current || modelWrite.current.pending) return;
+    sending.current = true;
+    setSavingEdit(true);
+    const conversation = convId.current || `${bot.id}:web:console`;
+    try {
+      await api(`/conversations/${encodeURIComponent(conversation)}/messages/${activeEdit.mid}`, {
+        method: "PATCH", body: { text: changedText, editedAt: activeEdit.editedAt, removedFiles: activeEdit.removedFiles },
+      });
+      if (mounted.current) {
+        setEditing(null);
+        clearCompletion(bot.id);
+        stick.current = true;
+        historyEpoch.current++; historyRead.current = null; historyAbort.current?.abort();
+        // A superseded reply may sit in the cached older slice; fetch the new history.
+        historySource.current = [];
+        await load();
+      }
+    } catch (error) {
+      if (mounted.current) {
+        failed(error);
+        if (error.status === 409 || isChatDeliveryUncertain(error)) await load();
+      }
+    } finally {
+      sending.current = false;
+      if (mounted.current) setSavingEdit(false);
+    }
+  };
   const rows = useMemo(() => {
     const out = [];
     let prev = null;
@@ -1037,35 +1200,40 @@ export function ChatScreen({ bot, resultMessageId, models, modelsError, reloadMo
       const cont = prev && (prev.kind === "msg" ? prev.role : "assistant") === role;
       const cls = `msg-row ${role}${role === "assistant" ? " with-avatar" : ""}${cont ? " cont" : ""}${it.enter ? " enter" : ""}${it.live ? " live" : ""}`;
       if (it.kind === "msg") {
-        // 回复：工作状态行（处理过程折叠在里面）、模型说的话（回合中间说的在前）、交付的文件
-        const shown = it.role === "user" ? it.text : shownText(it);
+        // 实时内容按首次出现的位置排列。已保存的历史记录仍可折叠查看执行详情。
+        const lastUser = it.role === "user" && !!it.mid && it.mid === latestUser?.mid;
+        const hasEditor = lastUser && !!activeEdit;
         const presentation=replyPresentation(it);
-        const reply = it.role === "assistant" && html`
-          ${presentation.answer && html`<div class="msg reply-answer" data-chat-bubble="simple"><${Markdown} text=${presentation.answer} /></div>`}
-          ${(it.live||it.continues)&&visibleAssistantText(it).map(message=>html`<section class=${`assistant-stream ${message.phase} ${message.status}`} data-assistant-message=${message.id} key=${message.turnId+':'+message.id}>
-            ${message.phase!=='commentary'&&html`<div class="native-reply-caption"><${Icon} name=${message.status==='complete'?'check':message.status==='interrupted'?'alert':'spark'} size="sm" />${t(message.status==='complete'?'activity.streamMessageComplete':message.status==='interrupted'?'activity.streamMessageInterrupted':'activity.streamMessageTyping')}</div>`}
-            <div class=${message.phase==='commentary'?'process-note current':'msg reply-answer'} data-chat-bubble="simple"><${Markdown} text=${message.text} /></div>
-          </section>`)}
-          ${(it.live||it.continues)&&(it.nativeReplies||[]).map(reply=>html`<section class="native-reply" data-native-reply=${reply.id} key=${reply.id}>
-            <div class="native-reply-caption"><${Icon} name="check" size="sm" />${t('activity.nativeReplyComplete')} · ${fmtClock(reply.at)}</div>
-            <div class="msg reply-answer" data-chat-bubble="simple"><${Markdown} text=${reply.text} /></div>
-          </section>`)}
-          ${files(it)}`;
-        const inlineProgress = it.live || it.continues;
-        out.push(html`<div class=${`${cls}${it.id === lastAi ? " last" : ""}`} key=${it.id} data-completion-message=${it.role === "assistant" && !it.live ? it.mid : undefined}>
+        out.push(html`<div class=${`${cls}${it.id === lastAi || lastUser ? " last" : ""}`} key=${it.id} data-completion-message=${it.role === "assistant" && !it.live ? it.mid : undefined}>
           ${it.role !== "user" && html`<${MessageAvatar} bot=${bot} live=${it.live} waiting=${pending > 0} stopping=${stopping} text=${it.text} />`}
           ${it.role === "user"
-            ? html`${it.text && html`<div class="msg" data-chat-bubble="simple"><${Linkified} text=${it.text} /></div>`}${files(it)}
+            ? html`${hasEditor ? html`<form class="group-message-editor" onSubmit=${saveEdit}>
+                <textarea ref=${editInput} rows="3" aria-label=${t("group.editMessage")} value=${activeEdit.text} disabled=${savingEdit}
+                  onInput=${e => setEditing({ ...activeEdit, text: e.currentTarget.value })}
+                  onKeyDown=${e => {
+                    if (e.isComposing || e.keyCode === 229) return;
+                    if (e.key === "Escape" && !savingEdit) { e.preventDefault(); setEditing(null); }
+                    else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) saveEdit(e);
+                  }} />
+                <${EditMessageFiles} files=${it.files} conv=${convId.current || `${bot.id}:web:console`} edit=${activeEdit} setEdit=${setEditing} disabled=${savingEdit} />
+                <div class="group-message-editor-actions">
+                  <button type="button" class="btn" disabled=${savingEdit} onClick=${() => setEditing(null)}>${t("common.cancel")}</button>
+                  <button type="submit" class="btn primary" disabled=${!editCanSend}>${t("group.editAndResend")}</button>
+                </div>
+              </form>` : it.text && html`<div class="msg" data-chat-bubble="simple"><${Linkified} text=${it.text} /></div>`}${!hasEditor && files(it)}
               ${it.localAttachments?.length > 0 && html`<div class="msg-local-files">${it.localAttachments.map(f => html`<span>${f.file.name}</span>`)}</div>`}
-              <${MsgActions} text=${it.text} at=${it.at} />`
+              ${!hasEditor && html`<${MsgActions} text=${it.text} at=${it.at} editedLabel=${it.editedAt ? t("group.messageEdited") : undefined}>
+                ${lastUser && editIdle && !it.text.startsWith("/") && html`<${IconButton} icon="compose" label=${t("group.editMessage")}
+                  onClick=${() => setEditing({ mid: it.mid, text: it.text, editedAt: it.editedAt ?? 0, removedFiles: [] })} />`}
+              <//>`}`
             : html`${!it.live && it.workedMs && html`<${WorkLine} workedMs=${it.workedMs} steps=${it.activity} summaryOnly />`}
-              <${ReplyProcess} notes=${presentation.notes} steps=${it.activity} count=${it.steps} available=${it.activityAvailable} detail=${it.live?loadLiveActivity(it.turn):undefined} load=${it.mid ? loadActivity(it.mid,it.activityAfter,it.activityBefore) : undefined} live=${it.live} stopping=${it.live && stopping} continuing=${it.continues} externalStatus>
-                ${inlineProgress && reply}
-                ${inlineProgress && chips(it)}
-              <//>
-              ${!inlineProgress && reply}
-              ${!inlineProgress && chips(it)}
-              ${!it.live && html`<${MsgActions} text=${shown} at=${it.at} />`}`}
+              ${it.live || it.continues
+                ? html`<${LiveReplyTimeline} item=${it} detail=${loadLiveActivity(it.serverTurn||it.turn)} />`
+                : html`<${ReplyProcess} notes=${presentation.notes} steps=${it.activity} count=${it.steps} available=${it.activityAvailable} load=${it.mid ? loadActivity(it.mid,it.activityAfter,it.activityBefore) : undefined} />
+                    ${presentation.answer && html`<div class="msg reply-answer" data-chat-bubble="simple"><${Markdown} text=${presentation.answer} /></div>`}`}
+              ${files(it)}
+              ${chips(it)}
+              ${!it.live && html`<${MsgActions} text=${presentation.answer} at=${it.at} />`}`}
         </div>`);
       } else if (it.kind === "prompt") {
         out.push(html`<div class=${cls} key=${it.id}><${MessageAvatar} bot=${bot} /><${PromptCard} requestId=${it.requestId} fallback=${it.prompt} /></div>`);
@@ -1081,7 +1249,7 @@ export function ChatScreen({ bot, resultMessageId, models, modelsError, reloadMo
       } else if (it.kind === "error") {
         out.push(html`<div class=${cls} key=${it.id}>
           <${MessageAvatar} bot=${bot} />
-          <${ReplyProcess} notes=${replyPresentation(it).notes} steps=${it.activity} count=${it.steps} available=${it.activityAvailable} detail=${it.live?loadLiveActivity(it.turn):undefined} load=${it.mid ? loadActivity(it.mid,it.activityAfter,it.activityBefore) : undefined} />
+          <${ReplyProcess} notes=${replyPresentation(it).notes} steps=${it.activity} count=${it.steps} available=${it.activityAvailable} detail=${it.live?loadLiveActivity(it.serverTurn||it.turn):undefined} load=${it.mid ? loadActivity(it.mid,it.activityAfter,it.activityBefore) : undefined} />
           ${files(it)}
           <${ErrorNotice} text=${it.text} onRetry=${it.retry ? () => send(it.retry) : undefined} source=${officialSource(effective)} onFixKey=${() => onOpenSettings("modelflare", officialSource(effective) ? "official-add" : "account")} />
         </div>`);
@@ -1091,11 +1259,7 @@ export function ChatScreen({ bot, resultMessageId, models, modelsError, reloadMo
       prev = it;
     }
     return out;
-  }, [items, generating, stopping, pending, chipsAfter, lang, canOpen, bot]);
-
-  const completionResult = useCompletionResult({ messageId: resultMessageId, kind: "chat", routeId: bot.id, rows, loaded: !!items, scroller, stick, canOpen });
-  const activeItem = generating && ((items || []).findLast(it => it.live && it.role === 'assistant' && it.turn === following.current?.turn)
-    || (items || []).findLast(it => it.live && it.role === 'assistant'));
+  }, [items, generating, stopping, pending, chipsAfter, lang, canOpen, bot, activeEdit, editIdle, editCanSend, savingEdit]);
   const empty = items && items.length === 0;
   const showGuide = isActive(g) && !g.seen.includes("intro") && !g.trim && !!guideStep(g);
   // 头像跟着对话走：等你批准 > 还没出字（思考）/ 出字了（回复）> 你在输入（在听）
@@ -1106,25 +1270,28 @@ export function ChatScreen({ bot, resultMessageId, models, modelsError, reloadMo
   const keepFocus = (e) => e.preventDefault();
   const permMap = perms();
   const currentPerm = perm === "readonly" ? legacyReadonly() : permMap[perm];
-  return html`<section class=${`chat${scrolled ? " scrolled" : ""}`} data-screen="chat" aria-label=${t("chat.aria", { name: bot.name })}>
+  const completionResult = useCompletionResult({ messageId: resultMessageId, kind: "chat", routeId: bot.id, rows, loaded: !!items, scroller, stick, canOpen });
+
+  return html`<section class=${`chat${scrolled ? " scrolled" : ""}`} data-screen="chat"
+    data-defer-update=${!!(generating || sending.current || savingModel || activeEdit || savingEdit || uploading || !atBottom || goalOpen || nativeKind) || undefined}
+    aria-label=${t("chat.aria", { name: bot.name })}>
     <header class="chat-head">
       <button type="button" class="head-bot bot-hover" data-guide="info" aria-pressed=${infoOpen} title=${t("chat.infoPanel")} onClick=${onToggleInfo}>
         <${BotAvatar} bot=${bot} size=${24} state=${face} cue=${cue} />
         <span class="head-identity"><span class="name">${bot.name}</span><span class=${`head-status${generating||tasksWorking?' busy':''}`}>${pending>0?t('custom.workbench.needsInput'):generating?t('custom.workbench.replying'):tasksWorking?t('custom.workbench.background'):t('custom.workbench.ready')}</span></span>
       </button>
       <div class="chat-head-controls">
-      <${ComposerModel} model=${effective} anchorRef=${modelRef} open=${menu === "model"}
-        title=${effective ? t("chat.composer.currentModel", { model: effective }) : t("chat.composer.pickModel")}
-        onToggle=${() => setMenu(menu === "model" ? null : "model")} />
+      <${PushSwitch}/>
       <${IconButton} icon="compose" iconSize="md" label=${t("chat.newConvCmd")} disabled=${generating} onClick=${() => send("/new")} />
-      <${IconButton} icon="monitor" iconSize="md" label=${t("chat.infoPanel")} on=${infoOpen} aria-pressed=${infoOpen} onClick=${onToggleInfo} />
+      <${IconButton} icon="panel" iconSize="md" label=${t("info.aria")} on=${infoOpen} aria-pressed=${infoOpen} onClick=${onToggleInfo} />
       <${RuntimeUpdate}/>
+      <${HostMemory} sample=${hostMemory} />
     </div></header>
     <div class="chat-thread">
     <div class="chat-scroll" ref=${scroller} onScroll=${onScroll}>
       <div class=${`chat-col${items ? " ready" : ""}`} role="log" aria-live="polite" aria-busy=${generating}>
         ${loadErr && html`<${Notice} tone="red" action=${html`<button type="button" class="btn" onClick=${() => load()}>${t("common.retry")}</button>`}>${t("chat.error.loadHistory", { error: loadErr })}<//>`}
-        ${items === null && html`<div class="chat-skel"><${Skeleton} w="40%" /><${Skeleton} w="28%" /></div>`}
+        ${items === null && html`<${ChatLoading} />`}
         ${hasEarlier&&html`<button type="button" class="chat-load-earlier" disabled=${loadingEarlier} onClick=${loadEarlier}>${t(loadingEarlier?'common.loading':'custom.history.earlier')}</button>`}
         ${empty && html`<div class=${`chat-empty${showGuide ? " with-guide" : ""}`}>
           <${BotAvatar} bot=${bot} size=${88} state=${face} cue=${cue} lively pokeable greet />
@@ -1140,17 +1307,18 @@ export function ChatScreen({ bot, resultMessageId, models, modelsError, reloadMo
               </div>`}
           <${PwshHint} />
         </div>`}
-        ${completionResult}
         ${rows}
+        ${completionResult}
         ${!generating && html`<${ConversationWork} tasks=${tasks} onChanged=${loadTasks} onProgress=${taskProgress}/>`}
       </div>
     </div>
     ${toBottomBtn.mounted && html`<button type="button" class=${`to-bottom${toBottomBtn.leaving ? " leaving" : ""}`} aria-label=${t("chat.toBottom")} onClick=${toBottom}><${Icon} name="down" size="md" />${unseen && html`<span class="new"></span>`}</button>`}
     </div>
     <div class="composer-dock">
-      ${activeItem && html`<${LiveTurnLine} item=${activeItem} stopping=${stopping} reconnecting=${!!connection} awaitingUser=${pending > 0} />`}
-      ${connection && !activeItem && html`<div class="chat-connection" role="status"><${Icon} name="refresh" size="sm" /><span>${t('custom.sync.reconnecting',{count:connection.attempt})}</span></div>`}
+      ${activeItem && html`<${LiveTurnLine} item=${activeItem} showProgress=${!atBottom} stopping=${stopping} reconnecting=${connection} awaitingUser=${pending > 0} />`}
+      ${connection && !activeItem && html`<div class="chat-connection" role="status"><${Icon} name="refresh" size="sm" /><span>${connectionLabel(connection)}</span></div>`}
       ${!generating&&!tasksWorking&&latestCompletion&&html`<div class=${`completion-line ${latestCompletion.kind}`} role="status"><${Icon} name=${latestCompletion.kind==='attention'?'alert':'check'} size="sm" /><span>${completionLabel(latestCompletion)}</span></div>`}
+      ${queue.length > 0 && html`<div class="followup-queue" aria-label=${t("chat.followup.queue")}>${queue.map(row => html`<div key=${row.id}><small>${t("chat.followup.queue")}</small><span>${row.text}</span><button type="button" title=${MOD_ENTER} onClick=${() => promote(row.id)}>${t("chat.followup.steer")}</button></div>`)}</div>`}
       <div class="composer-context">
         <${WorkspaceBar} botId=${bot.id} busy=${generating||serverBusy||!!uploading} onActive=${onWorkspace} />
         <${GoalControl} scopeKey=${workspaceRevision} botId=${bot.id} open=${goalOpen} draft=${goalDraft} onOpen=${() => openGoal()} onClose=${() => setGoalOpen(false)} />
@@ -1163,11 +1331,7 @@ export function ChatScreen({ bot, resultMessageId, models, modelsError, reloadMo
         onDrop=${e => { const fs = clipboardFiles(e.dataTransfer); if (fs.length) { e.preventDefault(); addAttachments(fs); } setDragging(false); }}>
         <input type="file" ref=${fileInput} multiple hidden aria-label=${t("chat.attachments.add")} onChange=${e => { addAttachments(e.target.files); e.target.value = ""; }} />
         ${attachments.length > 0 && html`<div class="composer-attachments" aria-label=${t("chat.attachments.preview")}>
-          ${attachments.map(f => html`<div class="composer-attachment" key=${f.id}>
-            ${f.url ? html`<img src=${f.url} alt=${f.file.name} />` : html`<${Icon} name="file" size="md" />`}
-            <span class="attachment-caption"><span>${f.file.name}</span><small>${fmtSize(f.file.size)}</small></span>
-            <button type="button" aria-label=${t("chat.attachments.remove", { name: f.file.name })} onClick=${() => removeAttachment(f.id)}>×</button>
-          </div>`)}
+          ${attachments.map(item => html`<${DraftAttachmentCard} key=${item.id} item=${item} onRemove=${removeAttachment} />`)}
         </div>`}
         ${selectedSkills.length > 0 && html`<div class="composer-skills" aria-label=${t("custom.skillsSelected")}>
           ${selectedSkills.map(skill => html`<span class="composer-skill" key=${skill.path} title=${skill.path}><${Icon} name="code" size=${13} /><span>$${skill.name}</span><button type="button" disabled=${!!uploading} aria-label=${t("custom.skillsRemove", {name:skill.name})} onClick=${() => setSelectedSkills(items => items.filter(s => s.path !== skill.path))}>×</button></span>`)}
@@ -1180,14 +1344,16 @@ export function ChatScreen({ bot, resultMessageId, models, modelsError, reloadMo
           <div><span>${t(r.uncertain ? "custom.drafts.deliveryUncertain" : "custom.drafts.sendFailed")}</span><small>${r.text || t("custom.drafts.attachments", { count: r.attachments })}</small></div>
           <button type="button" disabled=${!!uploading} onClick=${async () => { if (!await composer.restore(r.id)) failed(t("chat.attachments.count")); requestAnimationFrame(() => autoGrow(ta.current)); }}>${t("custom.drafts.restore")}</button>
         </div>`)}
-        ${uploading && html`<div class="attachment-hint" role="status"><${Spinner} /> ${t("chat.attachments.uploading", uploading)}</div>`}
+        ${uploading && html`<${UploadProgress} upload=${uploading} />`}
+        ${voice.status}
         <div class="composer-entry"><button type="button" class="plus" ref=${plusRef} aria-label=${t("chat.menu.more")} aria-haspopup="menu" aria-expanded=${menu === "plus"} onClick=${() => setMenu(menu === "plus" ? null : "plus")}><${Icon} name="plus" size="md" /></button>
-        <textarea ref=${ta} rows="1" placeholder=${t("chat.composer.placeholder", { name: bot.name })} aria-label=${t("chat.composer.label")} aria-describedby="chat-composer-help" value=${text}
+        <textarea ref=${ta} rows="1" placeholder=${t("custom.desk.chatInput")} aria-label=${t("chat.composer.label")} aria-describedby="chat-composer-help" value=${text}
+          onCompositionStart=${voice.onCompositionStart} onCompositionEnd=${voice.onCompositionEnd}
           onInput=${(e) => { setText(e.target.value); composer.rememberSelection(e.target); setSkillCursor(e.target.selectionStart); setSkillOff(false); setSkillSel(0); setSlashOff(false); setSlashSel(0); autoGrow(e.target); }}
           onSelect=${e => composer.rememberSelection(e.target)} onClick=${e => setSkillCursor(e.target.selectionStart)} onKeyUp=${e => { if (!e.isComposing) setSkillCursor(e.target.selectionStart); }}
           aria-expanded=${skillOpen || slashOpen} aria-controls=${skillOpen ? "composer-skill-list" : slashOpen ? "composer-command-list" : undefined}
           onPaste=${e => { const fs = clipboardFiles(e.clipboardData); if (fs.length) { e.preventDefault(); addAttachments(fs); } }}
-          onKeyDown=${onKey} />
+          onKeyDown=${voice.active && !skillOpen && !slashOpen ? voice.onKeyDown : onKey} />
         <div class="composer-bar">
         ${currentPerm && html`<button type="button" class=${`model-chip perm ${perm}`} ref=${permRef} title=${t("chat.perm.title", { note: currentPerm.note })} aria-haspopup="menu" aria-expanded=${menu === "perm"}
           onClick=${() => setMenu(menu === "perm" ? null : "perm")}>
@@ -1195,13 +1361,18 @@ export function ChatScreen({ bot, resultMessageId, models, modelsError, reloadMo
         </button>`}
         <${IconButton} icon="file" label=${t("chat.attachments.add")} disabled=${composer.blocked} onClick=${() => fileInput.current?.click()} />
         <span class="grow"></span>
-        ${generating && (attachments.length || text.trim()) && !text.trim().startsWith("/") && !stopping
-          ? html`<button type="button" class="send" disabled=${!!uploading || composer.blocked} aria-label=${t("chat.composer.steer")} title=${t("chat.composer.steerTitle", { key: sendKey === "mod" ? MOD_ENTER : "Enter" })} onMouseDown=${keepFocus} onClick=${() => send()}>${uploading ? html`<${Spinner} />` : html`<${Icon} name="up" size="md" strong />`}</button>`
+        ${voice.button}
+        <${ComposerModel} model=${effective} fast=${fastModels.includes(effective)} persistent=${persistentModels.includes(effective)} anchorRef=${modelRef} open=${menu === "model"}
+        title=${effective ? t("chat.composer.currentModel", { model: effective }) : t("chat.composer.pickModel")}
+        onToggle=${() => setMenu(menu === "model" ? null : "model")} />
+        ${!voice.active && generating && !stopping && (attachments.length || text.trim()) && !text.trim().startsWith("/") ? html`<button type="button" class="collaboration-toggle" title=${MOD_ENTER} disabled=${!!uploading || composer.blocked || savingModel} onClick=${() => send(undefined, {delivery:"steer"})}>${t("chat.followup.steer")}</button>` : null}
+        ${!voice.active && generating && (attachments.length || text.trim()) && !text.trim().startsWith("/") && !stopping
+          ? html`<button type="button" class="send" disabled=${!!uploading || composer.blocked || savingModel} aria-label=${t("chat.followup.queue")} title=${t("chat.followup.queue")} onMouseDown=${keepFocus} onClick=${() => send()}>${uploading ? html`<${Spinner} />` : html`<${Icon} name="up" size="md" strong />`}</button>`
           : null}
-        ${generating
+        ${voice.active ? voice.sendButton : generating
           ? html`<button type="button" class="send stop" aria-label=${stopping ? t("chat.composer.stopping") : t("chat.composer.stop")} title=${stopping ? t("chat.composer.stopping") : t("chat.composer.stopTitle")}
               disabled=${stopping} aria-busy=${stopping} onMouseDown=${keepFocus} onClick=${stop}>${stopping ? html`<${Spinner} />` : html`<${Icon} name="stop" size="md" />`}</button>`
-          : html`<button type="button" class=${`send${sentOnce.current ? " back" : ""}`} aria-label=${t("chat.composer.send")} title=${t("chat.composer.sendTitle", { key: sendKey === "mod" ? MOD_ENTER : "Enter" })} disabled=${!!uploading || composer.blocked || (!text.trim() && !attachments.length)} onMouseDown=${keepFocus} onClick=${() => send()}>${uploading ? html`<${Spinner} />` : html`<${Icon} name="up" size="md" strong />`}</button>`}
+          : html`<button type="button" class=${`send${sentOnce.current ? " back" : ""}`} aria-label=${t("chat.composer.send")} title=${t("chat.composer.sendTitle", { key: sendKey === "mod" ? MOD_ENTER : "Enter" })} disabled=${!!uploading || composer.blocked || savingModel || (!text.trim() && !attachments.length)} onMouseDown=${keepFocus} onClick=${() => send()}>${uploading ? html`<${Spinner} />` : html`<${Icon} name="up" size="md" strong />`}</button>`}
         </div></div>
       </div>
     </div>
@@ -1235,8 +1406,11 @@ export function ChatScreen({ bot, resultMessageId, models, modelsError, reloadMo
       ]} />`}
     ${menu === "effort" && html`<${Menu} anchor=${modelRef.current} prefer="up" align="right" width=${260} label=${t("custom.native.commands.reasoning")} onClose=${()=>setMenu(null)} items=${effortOptions().map(([v,label])=>({label,cur:v===effort,onSelect:()=>setEffort(v)}))}/>`}
     ${menu === "model" && html`<${ModelPicker} anchor=${modelRef.current} prefer="up" align="right" models=${models} error=${modelsError} onRetry=${reloadModels} compact effective=${effective}
-      current=${convModel || bot.defaultModel || defaultModel} onPick=${pickModel} onClose=${() => setMenu(null)} account=${account} onAccount=${onAccount || (() => {})}
-      reset=${{ label: t("chat.model.followBot"), note: shortModel(bot.defaultModel || defaultModel) || t("common.auto"), onSelect: () => pickModel("") }}
-      foot=${{ label: t("chat.model.setDefault"), disabled: !effective || sameModel(effective, bot.defaultModel), onClick: setBotDefault }} />`}
+      member=${{ name: bot.name, avatar: html`<${BotAvatar} bot=${bot} size=${32} />` }}
+      current=${convModel || bot.defaultModel || defaultModel} onPick=${model => saveModel({ model })} onClose=${() => setMenu(null)} account=${account} onAccount=${onAccount || (() => {})}
+      saving=${savingModel} fast=${fastModels.includes(effective)} onFast=${fast => saveModel({ fast, expectedModel: effective })}
+      persistent=${persistentModels.includes(effective)} onPersistent=${persistent => saveModel({ persistent, expectedModel: effective })}
+      reset=${{ label: t("chat.model.followBot"), note: shortModel(bot.defaultModel || defaultModel) || t("common.auto"), onSelect: () => saveModel({ model: "" }) }}
+      foot=${{ label: t("chat.model.setDefault"), disabled: !effective || sameModel(effective, bot.defaultModel), onClick: () => saveModel({ model: "" }, true) }} />`}
   </section>`;
 }

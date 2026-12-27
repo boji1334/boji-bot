@@ -1,2 +1,2 @@
-export function peekBootstrap(path: string): unknown;
-export function takeBootstrap(path: string, signal?: AbortSignal): Promise<unknown>;
+export function peekBootstrap(path: string): Record<string, any> | undefined;
+export function takeBootstrap(path: string, signal?: AbortSignal): Promise<Record<string, any> | undefined>;
